@@ -9,9 +9,9 @@ In scope:
 - AI experiments: class imbalance handling, hyperparameter tuning, top-20 feature selection, Isolation Forest anomaly detection, robustness to noise, explainability notes.
 - Metrics: precision, recall, F1-score, false positive rate, confusion matrix (never accuracy alone).
 - Artifacts: trained models, figures, CSV results, processed splits.
+- Part C: kill-chain mapping of NSL-KDD attacks, malware classifier on public data (TUANDROMD), SQLite alert correlation layer, trend charts.
 
 Out of scope (not yet built):
-- Kill-chain mapping, malware classifier, correlation layer with SQLite alerts, trend charts (Part C).
 - Security report and AI report (6-10 pages each).
 - Demo script and live alert dashboard.
 
