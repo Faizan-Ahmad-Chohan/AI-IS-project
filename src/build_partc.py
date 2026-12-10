@@ -220,23 +220,45 @@ for i, (idx, row) in enumerate(test.iterrows()):
 
 # insert a sample of malware verdicts
 mal_ids = []
+mal_probs = []
 for j in range(50):
     p = float(proba[j])
     vid = correlate.insert_malware(conn, sample_id=f'sample_{j}',
                                    prediction='malware' if p >= 0.5 else 'goodware',
                                    probability=p)
     mal_ids.append(vid)
+    mal_probs.append(p)
 
-# correlate: pair each alert with a malware verdict, risk score = severity_weight * malware_prob
-# use top malware probability as representative
-rep_mal_prob = float(np.mean(proba[:50]))
+# pair alerts with malware verdicts BY STAGE (not by modulo index):
+# distribute malware samples across kill-chain stages so each stage gets
+# its own bucket of verdicts
+all_stages = [s for s in killchain.KILL_CHAIN_ORDER if s not in ('None',)]
+if 'Unknown' not in all_stages:
+    all_stages = all_stages + ['Unknown']
+stage_malware_ids = {s: [] for s in all_stages}
+for idx, mid in enumerate(mal_ids):
+    stage_malware_ids[all_stages[idx % len(all_stages)]].append(mid)
+for s in all_stages:
+    if not stage_malware_ids[s]:
+        stage_malware_ids[s] = list(mal_ids)
+stage_cursor = {s: 0 for s in all_stages}
+mal_prob_by_id = {mid: mal_probs[i] for i, mid in enumerate(mal_ids)}
+
 for aid in alert_ids[:200]:
-    # fetch stage
     r = conn.execute('SELECT stage, score FROM ids_alerts WHERE id=?', (aid,)).fetchone()
-    stage = r['stage']; sc = r['score'] or 0.0
+    stage = r['stage']; sc = r['score'] if r['score'] is not None else 0.0
+    if stage not in stage_malware_ids:
+        stage_malware_ids[stage] = list(mal_ids)
+        stage_cursor[stage] = 0
     sev_w = killchain.severity_for_stage(stage)
-    risk = round(sev_w * max(sc, 0.5) * rep_mal_prob, 3)
-    correlate.correlate(conn, alert_id=aid, malware_id=mal_ids[aid % len(mal_ids)],
+    # pick the next malware verdict for this stage (round-robin within bucket)
+    bucket = stage_malware_ids[stage]
+    mid = bucket[stage_cursor[stage] % len(bucket)]
+    stage_cursor[stage] += 1
+    mal_prob = mal_prob_by_id.get(mid, 0.0)
+    # risk uses THIS alert's severity weight, attack score, and paired sample's prob
+    risk = round(sev_w * float(sc) * float(mal_prob), 3)
+    correlate.correlate(conn, alert_id=aid, malware_id=mid,
                         risk_score=risk,
                         note=f'{stage} alert correlated with malware sample')
 
