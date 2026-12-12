@@ -1,0 +1,476 @@
+"""Live capture engine for the IDS desktop app.
+
+It reads packets from one network card with Scapy, groups them into flows
+(one flow = one 5-tuple), builds the 41 NSL-KDD feature columns, scores each
+flow with the saved binary model, and stores attack flows in
+output/live_alerts.db.
+
+The saved-data tabs still read output/alerts.db in read-only mode. This module
+never writes to that file.
+
+Needs two things on the laptop:
+  1. the Scapy package  ->  pip install scapy
+  2. the Npcap driver   ->  https://npcap.com  (free)
+
+Scapy is imported only when capture starts, so the app works without it.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from collections import deque
+from datetime import datetime
+from pathlib import Path
+
+FEATURES = [
+    "duration", "protocol_type", "service", "flag", "src_bytes", "dst_bytes",
+    "land", "wrong_fragment", "urgent", "hot", "num_failed_logins", "logged_in",
+    "num_compromised", "root_shell", "su_attempted", "num_root", "num_file_creations",
+    "num_shells", "num_access_files", "num_outbound_cmds", "is_host_login",
+    "is_guest_login", "count", "srv_count", "serror_rate", "srv_serror_rate",
+    "rerror_rate", "srv_rerror_rate", "same_srv_rate", "diff_srv_rate",
+    "srv_diff_host_rate", "dst_host_count", "dst_host_srv_count",
+    "dst_host_same_srv_rate", "dst_host_diff_srv_rate",
+    "dst_host_same_src_port_rate", "dst_host_srv_diff_host_rate",
+    "dst_host_serror_rate", "dst_host_srv_serror_rate", "dst_host_rerror_rate",
+    "dst_host_srv_rerror_rate",
+]
+
+# NSL-KDD "service" names for the ports a normal laptop sees.
+PORT_SERVICE = {
+    20: "ftp_data", 21: "ftp", 22: "ssh", 23: "telnet", 25: "smtp", 43: "whois",
+    53: "domain", 67: "other", 68: "other", 79: "finger", 80: "http", 110: "pop_3",
+    111: "sunrpc", 113: "auth", 119: "nntp", 123: "ntp_u", 137: "netbios_ns",
+    138: "netbios_dgm", 139: "netbios_ssn", 143: "imap4", 161: "other", 179: "bgp",
+    389: "ldap", 443: "http_443", 445: "netbios_ssn", 465: "smtp", 512: "exec",
+    513: "login", 514: "shell", 515: "printer", 543: "klogin", 544: "kshell",
+    554: "other", 587: "smtp", 631: "other", 636: "ldap", 993: "imap4", 995: "pop_3",
+    1433: "sql_net", 1521: "sql_net", 3306: "sql_net", 3389: "other",
+    5060: "other", 5222: "other", 5353: "domain_u", 5432: "sql_net",
+    6000: "X11", 6667: "IRC", 8000: "http", 8080: "http", 8443: "http_443",
+    8888: "http", 9000: "http",
+}
+
+SYN_ERROR_FLAGS = {"S0", "S1", "S2", "S3"}
+SIMILAR_TIME = 2.0     # NSL-KDD time window for the "count" features
+HOST_WINDOW = 100      # NSL-KDD uses the last 100 connections for dst_host_*
+IDLE_TIMEOUT = 3.0     # a flow closes after this many quiet seconds
+TICK = 0.5             # how often the reaper checks for finished flows
+
+INSTALL_HELP = (
+    "Live capture needs two things:\n\n"
+    "1. The Scapy package for Python:\n"
+    "   pip install scapy\n\n"
+    "2. The Npcap driver for Windows (free):\n"
+    "   https://npcap.com/#download\n"
+    "   During setup, tick \"Install Npcap in WinPcap API-compatible Mode\".\n\n"
+    "Then close this app, right-click it and choose \"Run as administrator\",\n"
+    "because Windows blocks packet capture for normal users."
+)
+
+
+def service_for_ports(sport: int, dport: int) -> str:
+    """Pick the NSL-KDD service name from the two ports."""
+    for port in (dport, sport):
+        if port in PORT_SERVICE:
+            return PORT_SERVICE[port]
+    return "other"
+
+
+def capture_ready() -> tuple[bool, str]:
+    """Check Scapy and the Npcap driver. Returns (ok, message)."""
+    try:
+        import scapy  # noqa: F401
+    except Exception:
+        return False, "Scapy is not installed."
+    try:
+        from scapy.all import conf
+
+        names = [n for n in conf.ifaces.values() if getattr(n, "name", "")]
+    except Exception as exc:
+        return False, f"Scapy cannot list the network cards: {exc}"
+    if not names:
+        return False, "No network card was found."
+    if not getattr(conf, "use_pcap", False):
+        return False, "The Npcap driver is not installed (or not in WinPcap mode)."
+    return True, f"Ready. {len(names)} network card(s) found."
+
+
+def list_interfaces() -> list[tuple[str, str]]:
+    """Return (label, name) pairs for the interface picker."""
+    out: list[tuple[str, str]] = [("Default card", "")]
+    try:
+        from scapy.all import get_windows_if_list
+
+        for nic in get_windows_if_list():
+            name = nic.get("name") or ""
+            if not name:
+                continue
+            ips = nic.get("ips") or []
+            ip = ips[0] if ips else "no IP"
+            text = (nic.get("description") or name).strip()
+            out.append((f"{text[:40]} ({ip})", name))
+    except Exception:
+        try:
+            from scapy.all import get_if_list
+
+            out += [(n, n) for n in get_if_list()]
+        except Exception:
+            pass
+    return out
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    src TEXT,
+    dst TEXT,
+    sport INTEGER,
+    dport INTEGER,
+    protocol TEXT,
+    service TEXT,
+    flag TEXT,
+    prediction TEXT,
+    score REAL,
+    severity TEXT,
+    duration REAL,
+    src_bytes INTEGER,
+    dst_bytes INTEGER,
+    count INTEGER,
+    srv_count INTEGER,
+    dst_host_count INTEGER,
+    dst_host_srv_count INTEGER,
+    created_at TEXT
+)
+"""
+
+
+def open_live_db(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn.execute(SCHEMA)
+    conn.commit()
+    return conn
+
+
+def live_alerts(path: Path, limit: int = 300) -> list[sqlite3.Row]:
+    """Newest live alerts first."""
+    if not Path(path).exists():
+        return []
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        return conn.execute(
+            "SELECT * FROM live_alerts ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def live_total(path: Path) -> int:
+    if not Path(path).exists():
+        return 0
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return conn.execute("SELECT COUNT(*) FROM live_alerts").fetchone()[0]
+    except sqlite3.Error:
+        return 0
+    finally:
+        conn.close()
+
+
+class _Flow:
+    """One connection: every packet shared by the two endpoints.
+
+    Both directions go into one flow, so the handshake and the byte counts
+    look like one NSL-KDD connection record.
+    """
+
+    __slots__ = (
+        "src", "dst", "sport", "dport", "proto", "start", "last",
+        "src_bytes", "dst_bytes", "packets",
+        "syn", "synack", "fin", "rst", "urgent", "frag",
+    )
+
+    def __init__(self, src, sport, dst, dport, proto, now) -> None:
+        self.src, self.sport = src, sport
+        self.dst, self.dport = dst, dport
+        self.proto = proto
+        self.start = self.last = now
+        self.src_bytes = self.dst_bytes = 0
+        self.packets = 0
+        self.syn = self.synack = self.fin = self.rst = 0
+        self.urgent = self.frag = 0
+
+    def add(self, forward: bool, size: int, syn: int, synack: int,
+            fin: int, rst: int, urgent: int, frag: int) -> None:
+        self.last = time.time()
+        self.packets += 1
+        if forward:
+            self.src_bytes += size
+        else:
+            self.dst_bytes += size
+        self.syn = max(self.syn, syn)
+        self.synack = max(self.synack, synack)
+        self.fin = max(self.fin, fin)
+        self.rst = max(self.rst, rst)
+        self.urgent = max(self.urgent, urgent)
+        self.frag = max(self.frag, frag)
+
+    def flag(self) -> str:
+        """Approximate the NSL-KDD connection flag of this flow."""
+        if self.proto != "tcp":
+            return "SF"
+        if self.syn and not self.synack:
+            return "SH" if self.fin else "S0"
+        if self.synack and self.rst:
+            return "RSTO"
+        if self.rst and not self.synack:
+            return "REJ"
+        if self.syn or self.fin:
+            return "SF"
+        return "OTH"
+
+
+class LiveCapturer:
+    """Background packet capture that scores flows and stores attacks."""
+
+    def __init__(self, db_path: Path, model_path: Path, severity_fn) -> None:
+        self.db_path = Path(db_path)
+        self.model_path = Path(model_path)
+        self.severity_fn = severity_fn
+        self.stats = {
+            "packets": 0, "flows": 0, "attacks": 0, "normal": 0,
+            "started": None, "error": "", "running": False,
+        }
+        self._flows: dict[tuple, _Flow] = {}
+        self._history: deque = deque(maxlen=HOST_WINDOW * 4)
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._model = None
+        self._errors = 0
+
+    # ---------- control ----------
+    def start(self, iface: str = "", bpf: str = "ip") -> tuple[bool, str]:
+        if self.stats["running"]:
+            return False, "Capture is already running."
+        self._stop.clear()
+        self.stats.update(
+            packets=0, flows=0, attacks=0, normal=0, error="", running=True,
+            started=time.time(),
+        )
+        self._flows.clear()
+        self._history.clear()
+        self._errors = 0
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+        self._threads = [
+            threading.Thread(target=self._sniff, args=(iface, bpf), daemon=True),
+            threading.Thread(target=self._reaper, daemon=True),
+        ]
+        for t in self._threads:
+            t.start()
+        return True, "Capture started."
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.stats["running"] = False
+
+    # ---------- threads ----------
+    def _sniff(self, iface: str, bpf: str) -> None:
+        try:
+            from scapy.all import sniff
+
+            sniff(
+                iface=iface or None,
+                filter=bpf or None,
+                prn=self._handle,
+                store=False,
+                stop_filter=lambda _p: self._stop.is_set(),
+            )
+        except Exception as exc:  # driver missing, no admin rights, bad card
+            self.stats["error"] = str(exc) or exc.__class__.__name__
+            self.stats["running"] = False
+
+    def _reaper(self) -> None:
+        while not self._stop.is_set():
+            time.sleep(TICK)
+            with self._lock:
+                now = time.time()
+                done = [k for k, f in self._flows.items() if now - f.last > IDLE_TIMEOUT]
+                flows = [self._flows.pop(k) for k in done]
+            for flow in flows:
+                self._score(flow)
+        with self._lock:
+            rest = list(self._flows.values())
+            self._flows.clear()
+        for flow in rest:
+            self._score(flow)
+
+    # ---------- packet -> flow ----------
+    def _handle(self, pkt) -> None:
+        try:
+            from scapy.layers.inet import ICMP, IP, TCP, UDP
+
+            if IP not in pkt:
+                return
+            ip = pkt[IP]
+            proto = "tcp" if TCP in pkt else "udp" if UDP in pkt else "icmp"
+            layer = pkt[TCP] if TCP in pkt else pkt[UDP] if UDP in pkt else None
+            sport = int(layer.sport) if layer is not None else 0
+            dport = int(layer.dport) if layer is not None else 0
+            size = len(pkt)
+            syn = synack = fin = rst = urgent = 0
+            if TCP in pkt:
+                bits = int(pkt[TCP].flags)
+                syn = 1 if bits & 0x02 else 0
+                synack = 1 if (bits & 0x02 and bits & 0x10) else 0
+                fin = 1 if bits & 0x01 else 0
+                rst = 1 if bits & 0x04 else 0
+                urgent = 1 if pkt[TCP].urgptr else 0
+            frag = 1 if getattr(ip, "frag", 0) else 0
+            if ICMP in pkt:
+                sport = dport = 0
+
+            side_a = (ip.src, sport)
+            side_b = (ip.dst, dport)
+            key = (tuple(sorted((side_a, side_b))), proto)
+
+            with self._lock:
+                flow = self._flows.get(key)
+                if flow is None:
+                    flow = _Flow(ip.src, sport, ip.dst, dport, proto, time.time())
+                    self._flows[key] = flow
+                forward = (ip.src, sport) == (flow.src, flow.sport)
+                flow.add(forward, size, syn, synack, fin, rst, urgent, frag)
+                self.stats["packets"] += 1
+        except Exception:
+            self._errors += 1
+
+    # ---------- flow -> features -> score ----------
+    def _score(self, flow: _Flow) -> None:
+        with self._lock:
+            self.stats["flows"] += 1
+            try:
+                row = self._features(flow)
+            except Exception:
+                self._errors += 1
+                return
+        if row is None:
+            return
+        try:
+            import pandas as pd
+
+            model = self._model
+            if model is None:
+                import joblib
+
+                model = self._model = joblib.load(self.model_path)
+            frame = pd.DataFrame([row])[FEATURES]
+            pred = str(model.predict(frame)[0])
+            classes = list(model.classes_)
+            idx = classes.index("attack") if "attack" in classes else -1
+            score = float(model.predict_proba(frame)[0][idx]) if idx >= 0 else 0.0
+        except Exception as exc:
+            self.stats["error"] = f"Scoring failed: {exc}"
+            return
+
+        if pred == "attack":
+            self.stats["attacks"] += 1
+            self._save(row, pred, score, flow)
+        else:
+            self.stats["normal"] += 1
+
+    def _features(self, flow: _Flow) -> dict:
+        dur = max(flow.last - flow.start, 0.0)
+        service = service_for_ports(flow.sport, flow.dport)
+        flag = flow.flag()
+        record = {"ts": flow.last, "dst": flow.dst, "service": service,
+                  "flag": flag, "sport": flow.sport, "dport": flow.dport}
+        self._history.append(record)
+
+        recent = [h for h in self._history if flow.last - h["ts"] <= SIMILAR_TIME]
+        same_host = [h for h in recent if h["dst"] == flow.dst]
+        same_srv = [h for h in recent if h["service"] == service]
+        base = list(self._history)[-HOST_WINDOW:]
+        host_base = [h for h in base if h["dst"] == flow.dst]
+
+        def rate(part: int, whole: int) -> float:
+            return round(part / whole, 4) if whole else 0.0
+
+        syn_err = sum(1 for h in same_host if h["flag"] in SYN_ERROR_FLAGS)
+        rej_err = sum(1 for h in same_host if h["flag"] == "REJ")
+        srv_syn = sum(1 for h in same_srv if h["flag"] in SYN_ERROR_FLAGS)
+        srv_rej = sum(1 for h in same_srv if h["flag"] == "REJ")
+        host_srv = [h for h in host_base if h["service"] == service]
+        host_srv_syn = sum(1 for h in host_srv if h["flag"] in SYN_ERROR_FLAGS)
+        host_srv_rej = sum(1 for h in host_srv if h["flag"] == "REJ")
+        host_srv_other = [h for h in same_srv if h["dst"] != flow.dst]
+
+        return {
+            "duration": dur,
+            "protocol_type": flow.proto,
+            "service": service,
+            "flag": flag,
+            "src_bytes": flow.src_bytes,
+            "dst_bytes": flow.dst_bytes,
+            "land": int(flow.src == flow.dst and flow.sport == flow.dport and flow.sport != 0),
+            "wrong_fragment": min(flow.frag, 3),
+            "urgent": flow.urgent,
+            # The next fields live inside the payload or the host log, so a
+            # laptop cannot see them. They stay at the safe value 0.
+            "hot": 0, "num_failed_logins": 0, "logged_in": 0, "num_compromised": 0,
+            "root_shell": 0, "su_attempted": 0, "num_root": 0, "num_file_creations": 0,
+            "num_shells": 0, "num_access_files": 0, "num_outbound_cmds": 0,
+            "is_host_login": 0, "is_guest_login": 0,
+            "count": len(same_host),
+            "srv_count": len(same_srv),
+            "serror_rate": rate(syn_err, len(same_host)),
+            "srv_serror_rate": rate(srv_syn, len(same_srv)),
+            "rerror_rate": rate(rej_err, len(same_host)),
+            "srv_rerror_rate": rate(srv_rej, len(same_srv)),
+            "same_srv_rate": rate(len([h for h in same_host if h["service"] == service]), len(same_host)),
+            "diff_srv_rate": rate(len([h for h in same_host if h["service"] != service]), len(same_host)),
+            "srv_diff_host_rate": rate(len(host_srv_other), len(same_srv)),
+            "dst_host_count": len(host_base),
+            "dst_host_srv_count": len(host_srv),
+            "dst_host_same_srv_rate": rate(len(host_srv), len(host_base)),
+            "dst_host_diff_srv_rate": rate(len([h for h in host_base if h["service"] != service]), len(host_base)),
+            "dst_host_same_src_port_rate": rate(len([h for h in host_base if h["sport"] == flow.sport]), len(host_base)),
+            "dst_host_srv_diff_host_rate": rate(len([h for h in host_srv if h["dst"] != flow.dst]), len(host_srv)),
+            "dst_host_serror_rate": rate(sum(1 for h in host_base if h["flag"] in SYN_ERROR_FLAGS), len(host_base)),
+            "dst_host_srv_serror_rate": rate(host_srv_syn, len(host_srv)),
+            "dst_host_rerror_rate": rate(sum(1 for h in host_base if h["flag"] == "REJ"), len(host_base)),
+            "dst_host_srv_rerror_rate": rate(host_srv_rej, len(host_srv)),
+        }
+
+    def _save(self, row: dict, pred: str, score: float, flow: _Flow) -> None:
+        severity = self.severity_fn(score)
+        try:
+            conn = open_live_db(self.db_path)
+            try:
+                conn.execute(
+                    "INSERT INTO live_alerts (ts, src, dst, sport, dport, protocol, service, "
+                    "flag, prediction, score, severity, duration, src_bytes, dst_bytes, "
+                    "count, srv_count, dst_host_count, dst_host_srv_count, created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        flow.src, flow.dst, flow.sport, flow.dport, flow.proto,
+                        row["service"], row["flag"], pred, round(score, 6), severity,
+                        round(row["duration"], 3), row["src_bytes"], row["dst_bytes"],
+                        row["count"], row["srv_count"], row["dst_host_count"],
+                        row["dst_host_srv_count"],
+                        datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as exc:
+            self.stats["error"] = f"Cannot write the alert: {exc}"

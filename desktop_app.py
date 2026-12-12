@@ -3,7 +3,12 @@
 A native Windows window for the IDS project. It reads output/alerts.db in
 read-only mode and scores NSL-KDD CSV rows with the trained binary model.
 
-Tabs: Overview, Alerts, Incidents, Predict.
+Tabs: Overview, Alerts, Incidents, Predict, Live Capture.
+
+Overview, Alerts, Incidents and Predict read the saved data in
+output/alerts.db. Live Capture watches this laptop and writes only to
+output/live_alerts.db.
+
 Run:  python desktop_app.py
 """
 
@@ -16,23 +21,13 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+import live_capture
+from live_capture import FEATURES
+
 APP_TITLE = "IDS App — Intrusion Detection"
 PER_PAGE = 100
 PREVIEW_ROWS = 100
 
-FEATURES = [
-    "duration", "protocol_type", "service", "flag", "src_bytes", "dst_bytes",
-    "land", "wrong_fragment", "urgent", "hot", "num_failed_logins", "logged_in",
-    "num_compromised", "root_shell", "su_attempted", "num_root", "num_file_creations",
-    "num_shells", "num_access_files", "num_outbound_cmds", "is_host_login",
-    "is_guest_login", "count", "srv_count", "serror_rate", "srv_serror_rate",
-    "rerror_rate", "srv_rerror_rate", "same_srv_rate", "diff_srv_rate",
-    "srv_diff_host_rate", "dst_host_count", "dst_host_srv_count",
-    "dst_host_same_srv_rate", "dst_host_diff_srv_rate",
-    "dst_host_same_src_port_rate", "dst_host_srv_diff_host_rate",
-    "dst_host_serror_rate", "dst_host_srv_serror_rate", "dst_host_rerror_rate",
-    "dst_host_srv_rerror_rate",
-]
 
 BG = "#0e1116"
 PANEL = "#171d26"
@@ -65,6 +60,7 @@ def resource(*parts: str) -> Path:
 
 DB_PATH = resource("output", "alerts.db")
 MODEL_PATH = resource("output", "ids_binary.joblib")
+LIVE_DB = BASE / "output" / "live_alerts.db"
 
 
 def connect() -> sqlite3.Connection:
@@ -101,6 +97,11 @@ class App(tk.Tk):
         self.minsize(940, 600)
         self.configure(bg=BG)
         self._model = None
+        self.capturer = None
+        self._live_job = None
+        self._live_ifaces_filled = False
+        self._iface_names: dict[str, str] = {}
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self._styles()
         self._build_header()
@@ -178,11 +179,13 @@ class App(tk.Tk):
         self.tab_alerts = ttk.Frame(self.tabs, padding=12)
         self.tab_incidents = ttk.Frame(self.tabs, padding=12)
         self.tab_predict = ttk.Frame(self.tabs, padding=12)
+        self.tab_live = ttk.Frame(self.tabs, padding=12)
         for frame, text in (
             (self.tab_overview, "Overview"),
             (self.tab_alerts, "Alerts"),
             (self.tab_incidents, "Incidents"),
             (self.tab_predict, "Predict"),
+            (self.tab_live, "Live Capture"),
         ):
             self.tabs.add(frame, text=text)
 
@@ -190,6 +193,8 @@ class App(tk.Tk):
         self._build_alerts()
         self._build_incidents()
         self._build_predict()
+        self._build_live()
+        self.tabs.bind("<<NotebookTabChanged>>", self._on_tab_change)
 
     # ---------- helpers ----------
     def _tree(self, parent, columns, widths, height=12) -> ttk.Treeview:
@@ -600,6 +605,174 @@ class App(tk.Tk):
             card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
             self.summary.columnconfigure(i, weight=1)
 
+    def _on_close(self) -> None:
+        if self.capturer is not None:
+            self.capturer.stop()
+        self.destroy()
+
+    # ---------- live capture ----------
+    def _build_live(self) -> None:
+        root = self.tab_live
+        ttk.Label(
+            root,
+            text="Watch this laptop as it happens. Each flow (one connection) goes through "
+                 "the same model.\nAttack flows are saved in output/live_alerts.db. "
+                 "The other tabs still show the saved data and never change.",
+            style="Muted.TLabel",
+            justify="left",
+        ).pack(anchor="w", pady=(0, 10))
+
+        bar = ttk.Frame(root)
+        bar.pack(fill="x")
+        ttk.Label(bar, text="Network card").pack(side="left", padx=(0, 6))
+        self.live_iface = ttk.Combobox(bar, width=44, state="readonly", values=["Default card"])
+        self.live_iface.set("Default card")
+        self.live_iface.pack(side="left", padx=(0, 12))
+
+        self.live_button = ttk.Button(
+            bar, text="Start capture", style="Accent.TButton", command=self.toggle_live
+        )
+        self.live_button.pack(side="left", padx=(0, 10))
+        self.live_state = ttk.Label(bar, text="", style="Muted.TLabel")
+        self.live_state.pack(side="left")
+
+        self.live_help_box = ttk.Frame(root)
+        help_text = tk.Text(
+            self.live_help_box, height=11, bg=PANEL, fg=MUTED, relief="flat",
+            wrap="word", font=("Consolas", 9), padx=10, pady=8,
+        )
+        help_text.insert("1.0", live_capture.INSTALL_HELP)
+        help_text.config(state="disabled")
+        help_text.pack(fill="x")
+
+        cards = ttk.Frame(root)
+        cards.pack(fill="x", pady=(12, 0))
+        self.live_packets = self._card(cards, "Packets seen")
+        self.live_flows = self._card(cards, "Flows scored")
+        self.live_attacks = self._card(cards, "Attack flows")
+        self.live_normal = self._card(cards, "Normal flows")
+        for i, card in enumerate(
+            (self.live_packets, self.live_flows, self.live_attacks, self.live_normal)
+        ):
+            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
+            cards.columnconfigure(i, weight=1)
+
+        self.live_note = ttk.Label(root, text="", style="Muted.TLabel")
+        self.live_note.pack(anchor="w", pady=(12, 6))
+
+        columns = [
+            ("id", "#"), ("ts", "Time"), ("src", "Source"), ("dst", "Target"),
+            ("service", "Service"), ("flag", "Flag"), ("severity", "Severity"),
+            ("score", "Score"),
+        ]
+        self.live_tree = self._tree(
+            root, columns,
+            {"id": 55, "ts": 145, "src": 120, "dst": 120, "service": 100,
+             "flag": 60, "severity": 85, "score": 70},
+            height=14,
+        )
+        self.live_tree.column("score", anchor="e")
+        self._refresh_live_help()
+
+    def _on_tab_change(self, _event=None) -> None:
+        if not self.tabs.select() == str(self.tab_live):
+            return
+        self._fill_interfaces()
+        self._refresh_live_help()
+        self.load_live()
+
+    def _refresh_live_help(self) -> None:
+        ok, message = live_capture.capture_ready()
+        if ok:
+            self.live_help_box.pack_forget()
+        else:
+            self.live_help_box.pack(fill="x", pady=(12, 0), before=self.live_note)
+        if not (self.capturer and self.capturer.stats["running"]):
+            self.live_state.config(text=message)
+
+    def _fill_interfaces(self) -> None:
+        if self._live_ifaces_filled:
+            return
+        self._live_ifaces_filled = True
+        items = live_capture.list_interfaces()
+        self._iface_names = {label: name for label, name in items}
+        self.live_iface.config(values=[label for label, _ in items])
+        self.live_iface.set(items[0][0])
+
+    def toggle_live(self) -> None:
+        if self.capturer is not None and self.capturer.stats["running"]:
+            self._stop_live()
+            return
+
+        ok, message = live_capture.capture_ready()
+        if not ok:
+            messagebox.showwarning(
+                "Live capture is not ready",
+                message + "\n\n" + live_capture.INSTALL_HELP,
+            )
+            self._refresh_live_help()
+            return
+        if not MODEL_PATH.exists():
+            messagebox.showerror("No model", "output/ids_binary.joblib was not found.")
+            return
+
+        self._fill_interfaces()
+        iface = self._iface_names.get(self.live_iface.get(), "")
+        if self.capturer is None:
+            self.capturer = live_capture.LiveCapturer(LIVE_DB, MODEL_PATH, severity_for)
+        started, message = self.capturer.start(iface)
+        if not started:
+            messagebox.showerror("Cannot start", message)
+            return
+        self.live_button.config(text="Stop capture")
+        self.live_state.config(text="Listening…")
+        self._poll_live()
+
+    def _stop_live(self) -> None:
+        if self.capturer is not None:
+            self.capturer.stop()
+        self.live_button.config(text="Start capture")
+        if self._live_job is not None:
+            self.after_cancel(self._live_job)
+            self._live_job = None
+        self.load_live()
+        error = self.capturer.stats["error"] if self.capturer else ""
+        self.live_state.config(text=f"Stopped. Problem: {error[:90]}" if error else "Stopped.")
+
+    def _poll_live(self) -> None:
+        self._live_job = None
+        if self.capturer is None:
+            return
+        stats = self.capturer.stats
+        self.live_packets.value.config(text=f"{stats['packets']:,}")
+        self.live_flows.value.config(text=f"{stats['flows']:,}")
+        self.live_attacks.value.config(text=f"{stats['attacks']:,}")
+        self.live_normal.value.config(text=f"{stats['normal']:,}")
+        if stats["error"]:
+            self.live_state.config(text=f"Problem: {stats['error'][:90]}")
+        elif stats["running"]:
+            self.live_state.config(text="Listening…")
+        else:
+            self.live_button.config(text="Start capture")
+            self.live_state.config(text="Stopped.")
+        self.load_live()
+        if stats["running"]:
+            self._live_job = self.after(1000, self._poll_live)
+
+    def load_live(self) -> None:
+        rows = live_capture.live_alerts(LIVE_DB, limit=300)
+        self.live_tree.delete(*self.live_tree.get_children())
+        for r in rows:
+            self.live_tree.insert(
+                "", "end",
+                values=(r["id"], r["ts"], r["src"], r["dst"], r["service"],
+                        r["flag"], r["severity"], r["score"]),
+                tags=(r["severity"] or "info",),
+            )
+        self.live_note.config(
+            text=f"{live_capture.live_total(LIVE_DB):,} attack flows saved in output/live_alerts.db"
+        )
+
 
 def self_test() -> int:
     """Build the window without showing it, load data, then exit."""
@@ -609,11 +782,11 @@ def self_test() -> int:
     app._fill_filter_options()
     app.load_alerts(1)
     app.load_incidents()
+    app.load_live()
     app.update()
     has_rows = len(app.alerts_tree.get_children()) > 0
     app.destroy()
     return 0 if has_rows else 1
-
 
 def main() -> None:
     app = App()
@@ -621,6 +794,7 @@ def main() -> None:
     app._fill_filter_options()
     app.load_alerts(1)
     app.load_incidents()
+    app.load_live()
     app.mainloop()
 
 

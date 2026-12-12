@@ -178,6 +178,8 @@ recall 0.9935, F1 0.9953, false alarm rate 0.0111.
 | `output/ids_multi_tuned.joblib` | Tuned multi-class model |
 | `output/malware_clf.joblib` | Trained malware classifier |
 | `output/alerts.db` | SQLite database: alerts, malware samples, incidents |
+| `output/live_alerts.db` | Attack connections found by the Live Capture tab |
+| `live_capture.py` | Live packet capture for the Live Capture tab |
 | `output/figures/` | All charts |
 | `output/model_comparison.csv` | The macro F1 table |
 
@@ -186,9 +188,12 @@ recall 0.9935, F1 0.9953, false alarm rate 0.0111.
 ## 6. How to run it
 
 **Desktop app (easiest):** double-click **IDS App** on the Desktop, or
-`IDSApp.exe` in the project folder. A window opens with four tabs. Close the
+`IDSApp.exe` in the project folder. A window opens with five tabs. Close the
 window to stop it. No browser and no server are needed. The first start takes a
 few seconds, because the exe unpacks its Python runtime.
+
+**Live Capture:** this tab needs one Python package (Scapy) and one Windows
+driver (Npcap). See section 6b below.
 
 **Notebooks:**
 
@@ -211,6 +216,35 @@ few seconds, because the exe unpacks its Python runtime.
 
 ---
 
+## 6b. Live Capture: what to install first
+
+The **Live Capture** tab watches your own laptop. It reads the packets that go in
+and out of one network card, groups them into connections, scores each
+connection with the same model, and saves the attack connections in
+`output/live_alerts.db`.
+
+Two things must be on the laptop first:
+
+| Needs | How to get it |
+|---|---|
+| Scapy (Python package) | `.venv\Scripts\python.exe -m pip install scapy` |
+| Npcap (Windows packet driver) | Download from <https://npcap.com/#download> and install it. Tick **Install Npcap in WinPcap API-compatible Mode**. |
+
+Then start the app as administrator: right-click `IDSApp.exe`, then choose
+**Run as administrator**. Windows blocks packet capture for normal users.
+
+If a piece is missing, the tab shows the install steps instead of a hidden
+error. Press **Start capture** when it says the setup is ready.
+
+What the tab shows: packets seen, connections scored, attack connections, and
+normal connections. The table below lists saved attack connections, newest
+first. Those numbers count up while you use the laptop normally: open a web
+page, then look at the table.
+
+---
+
+---
+
 ## 7. How to show it in class (about 5 minutes)
 
 1. Open the app. Point at the 4 cards on the Overview tab: 8,111 alerts, 50 malware samples,
@@ -223,7 +257,11 @@ few seconds, because the exe unpacks its Python runtime.
    risk score.
 5. Click the **Predict** tab. Pick a CSV of NSL-KDD rows. Say: the trained model scores
    new rows, and each row gets a severity.
-6. Say the honest limit: detection rate is about 0.61, so the system misses
+6. Click **Live Capture**, then **Start capture** (the app must run as
+   administrator and Npcap must be installed). Open a web page in the browser.
+   Say: the 4 cards count my own traffic, and the table shows the connections
+   that the model calls an attack.
+7. Say the honest limit: detection rate is about 0.61, so the system misses
    attacks. That is the main thing to improve.
 
 A ready sample file is `data/raw/nsl_kdd/KDDTest+.txt`, but it has no header.
@@ -234,17 +272,22 @@ add the header yourself.
 
 ## 8. Limits (say these, do not hide them)
 
-- The alerts in the database are **demo rows** made from NSL-KDD test rows. The
-  system does not capture live network traffic.
+- The saved alerts in `output/alerts.db` are **demo rows** made from NSL-KDD test
+  rows. Only the Live Capture tab uses real traffic, and it sees this laptop
+  alone, not the whole network.
+- A live connection is turned into NSL-KDD features by a simple rule set. The
+  counts over 2 seconds and the last 100 connections are matched, but fields
+  from inside the payload stay 0. So the live scores are close to the test
+  scores, not equal to them.
 - Detection rate is about 0.61 on the test set. About 39% of attacks are missed.
 - The multi-class model is weak (macro F1 about 0.49). The 4 attack families are
   hard to separate, and U2R has very few rows.
 - Isolation Forest has a high macro F1 but makes more false alarms. It is not a
   replacement for the supervised model.
-- The desktop app is a local demo tool for Windows only. It does not capture
-  live traffic and it has no login.
-- Not built yet: `src/infer.py`, the AI report, the security report, a live
-  packet capture, user login.
+- The desktop app is a local demo tool for Windows only. It has no login.
+- Live capture needs administrator rights. Most of the traffic is encrypted, so
+  the app sees the packet headers only.
+- Not built yet: `src/infer.py`, the AI report, the security report, user login.
 
 ---
 

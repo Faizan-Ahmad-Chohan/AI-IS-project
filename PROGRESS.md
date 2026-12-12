@@ -18,6 +18,15 @@
 - SQLite alerts DB: 8111 IDS alerts, 50 malware samples, 200 correlated incidents.
 - Trend charts saved to `output/figures/c4_*.png`.
 
+## Desktop app + live capture
+- `desktop_app.py` and `IDSApp.exe` (Tkinter, PyInstaller onefile): tabs Overview, Alerts, Incidents, Predict, Live Capture.
+- The four saved-data tabs read `output/alerts.db` read-only. They do not change.
+- `live_capture.py`: reads packets from one network card, groups them into flows, builds the 41 NSL-KDD features, scores each flow with `output/ids_binary.joblib`, and writes attack flows to `output/live_alerts.db`.
+- Needs Scapy (`pip install scapy`), the Npcap driver, and administrator rights.
+- Checked: `--selftest` exit 0 for the source and for the exe; offline flow test (fake packets -> flow -> features -> score -> DB) wrote 10 attack rows for a simulated port scan and called a normal HTTPS flow normal.
+- Npcap 1.90 installed on the demo laptop (driver `npcap` running, `wpcap.dll` and `Packet.dll` in System32).
+- Checked on the real card: 12 s capture around 3 web requests gave 149 packets, 33 flows, 32 flow called normal, 1 flow called attack (http, flag S0, score 0.59, severity medium).
+
 ## Evaluation metrics (NSL-KDD test set)
 Binary detection:
 

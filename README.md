@@ -13,7 +13,7 @@ In scope:
 
 Out of scope (not yet built):
 - Security report and AI report (6-10 pages each).
-- Live packet capture on a real network.
+- Live capture of a whole network or a router. The Live Capture tab sees only this laptop.
 
 ## Data
 - Raw data lives in `data/raw/` (NSL-KDD, UNSW-NB15, CIC-IDS2017). Do not modify it.
@@ -22,7 +22,7 @@ Out of scope (not yet built):
 ## How to run (local Jupyter)
 1. Use the project venv: `.venv` (Python 3.14).
 2. Install deps if missing:
-   `pip install pandas numpy scikit-learn matplotlib seaborn joblib jupyter imbalanced-learn`
+   `pip install pandas numpy scikit-learn matplotlib seaborn joblib jupyter imbalanced-learn scapy`
 3. Preprocess (optional, creates `data/processed/`):
    `python src/preprocess.py`
 4. Open the notebook:
@@ -33,7 +33,7 @@ Out of scope (not yet built):
 1. Upload `notebooks/ids_lab.ipynb` to Colab.
 2. Upload the raw data folder `data/raw/nsl_kdd/` (or mount Google Drive with the project).
 3. Install deps in a cell:
-   `!pip install pandas numpy scikit-learn matplotlib seaborn joblib imbalanced-learn`
+   `!pip install pandas numpy scikit-learn matplotlib seaborn joblib imbalanced-learn scapy`
 4. Set the working directory to the project root so `data/raw/...` resolves.
 5. Run all cells. If paths differ, edit the `os.chdir` block in the first cell.
 
@@ -46,16 +46,36 @@ Out of scope (not yet built):
 It reads `output/alerts.db` (read-only) and scores new CSVs with `output/ids_binary.joblib`.
 
 - Start: double-click `IDSApp.exe` (or the **IDS App** shortcut on the Desktop).
-- Tabs: Overview, Alerts, Incidents, Predict.
+- Tabs: Overview, Alerts, Incidents, Predict, Live Capture.
 - The database and the model are packed inside the exe. It also uses the
   `output/` folder next to the exe when that folder exists.
+
+### Live Capture tab
+This tab watches the network card of this laptop and scores each connection
+(flow) as it happens. Attack flows are saved in `output/live_alerts.db`. The
+other four tabs still read `output/alerts.db` and never change.
+
+Install these two things first:
+
+1. Scapy: `.venv\Scripts\python.exe -m pip install scapy`
+2. Npcap, the free Windows packet driver: <https://npcap.com/#download>
+   Tick "Install Npcap in WinPcap API-compatible Mode" during setup.
+
+Then right-click `IDSApp.exe` and choose **Run as administrator**, because
+Windows blocks packet capture for normal users. Pick the network card, press
+**Start capture**, and use the laptop normally.
+
+The flow features are an approximation of NSL-KDD. Fields that live inside the
+packet payload (`logged_in`, `hot`, `num_failed_logins`) stay at 0, because an
+encrypted or ordinary laptop view cannot see them.
 
 Rebuild the exe after a code change:
 
 ```
 .venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed ^
   --name IDSApp --add-data "output/alerts.db;output" ^
-  --add-data "output/ids_binary.joblib;output" desktop_app.py
+  --add-data "output/ids_binary.joblib;output" ^
+  --collect-all scapy desktop_app.py
 ```
 
 Run the app from source: `.venv\Scripts\python.exe desktop_app.py`
