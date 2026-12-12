@@ -1,0 +1,630 @@
+"""IDS desktop app (Tkinter).
+
+A native Windows window for the IDS project. It reads output/alerts.db in
+read-only mode and scores NSL-KDD CSV rows with the trained binary model.
+
+Tabs: Overview, Alerts, Incidents, Predict.
+Run:  python desktop_app.py
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import sys
+from pathlib import Path
+
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+APP_TITLE = "IDS App — Intrusion Detection"
+PER_PAGE = 100
+PREVIEW_ROWS = 100
+
+FEATURES = [
+    "duration", "protocol_type", "service", "flag", "src_bytes", "dst_bytes",
+    "land", "wrong_fragment", "urgent", "hot", "num_failed_logins", "logged_in",
+    "num_compromised", "root_shell", "su_attempted", "num_root", "num_file_creations",
+    "num_shells", "num_access_files", "num_outbound_cmds", "is_host_login",
+    "is_guest_login", "count", "srv_count", "serror_rate", "srv_serror_rate",
+    "rerror_rate", "srv_rerror_rate", "same_srv_rate", "diff_srv_rate",
+    "srv_diff_host_rate", "dst_host_count", "dst_host_srv_count",
+    "dst_host_same_srv_rate", "dst_host_diff_srv_rate",
+    "dst_host_same_src_port_rate", "dst_host_srv_diff_host_rate",
+    "dst_host_serror_rate", "dst_host_srv_serror_rate", "dst_host_rerror_rate",
+    "dst_host_srv_rerror_rate",
+]
+
+BG = "#0e1116"
+PANEL = "#171d26"
+PANEL_2 = "#202936"
+LINE = "#232c38"
+FG = "#dfe6ef"
+MUTED = "#8b98a9"
+ACCENT = "#3fd0c9"
+SEV_COLOR = {
+    "critical": "#ff5a5f",
+    "high": "#ff9f43",
+    "medium": "#f7c948",
+    "low": "#5aa9e6",
+    "info": "#8b98a9",
+}
+
+FROZEN = getattr(sys, "frozen", False)
+BASE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+BUNDLE = Path(getattr(sys, "_MEIPASS", BASE))
+
+
+def resource(*parts: str) -> Path:
+    """Find a file next to the exe/script first, then inside the bundle."""
+    for root in (BASE, BUNDLE):
+        candidate = root.joinpath(*parts)
+        if candidate.exists():
+            return candidate
+    return BASE.joinpath(*parts)
+
+
+DB_PATH = resource("output", "alerts.db")
+MODEL_PATH = resource("output", "ids_binary.joblib")
+
+
+def connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def query(sql: str, args: tuple = ()) -> list[sqlite3.Row]:
+    with connect() as conn:
+        return conn.execute(sql, args).fetchall()
+
+
+def one(sql: str, args: tuple = ()):
+    rows = query(sql, args)
+    return rows[0][0] if rows else 0
+
+
+def severity_for(score: float) -> str:
+    if score >= 0.90:
+        return "critical"
+    if score >= 0.70:
+        return "high"
+    if score >= 0.40:
+        return "medium"
+    return "low"
+
+
+class App(tk.Tk):
+    def __init__(self) -> None:
+        super().__init__()
+        self.title(APP_TITLE)
+        self.geometry("1120x720")
+        self.minsize(940, 600)
+        self.configure(bg=BG)
+        self._model = None
+
+        self._styles()
+        self._build_header()
+        self._build_tabs()
+
+        if not DB_PATH.exists():
+            messagebox.showwarning(
+                "No data",
+                "output/alerts.db was not found.\n\n"
+                "Run the Part C notebook once, then start this app again.",
+            )
+
+    # ---------- look ----------
+    def _styles(self) -> None:
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure(".", background=BG, foreground=FG, font=("Segoe UI", 10))
+        style.configure("TFrame", background=BG)
+        style.configure("Card.TFrame", background=PANEL)
+        style.configure("TLabel", background=BG, foreground=FG)
+        style.configure("Card.TLabel", background=PANEL, foreground=FG)
+        style.configure("Muted.TLabel", background=BG, foreground=MUTED, font=("Segoe UI", 9))
+        style.configure("CardMuted.TLabel", background=PANEL, foreground=MUTED, font=("Segoe UI", 9))
+        style.configure("H1.TLabel", background=BG, foreground=FG, font=("Segoe UI", 16, "bold"))
+        style.configure("H2.TLabel", background=BG, foreground=MUTED, font=("Segoe UI", 9, "bold"))
+        style.configure("Value.TLabel", background=PANEL, foreground=FG, font=("Segoe UI", 22, "bold"))
+        style.configure("TNotebook", background=BG, borderwidth=0)
+        style.configure("TNotebook.Tab", background=PANEL, foreground=MUTED, padding=(16, 8))
+        style.map(
+            "TNotebook.Tab",
+            background=[("selected", PANEL_2)],
+            foreground=[("selected", ACCENT)],
+        )
+        style.configure("TButton", background=PANEL_2, foreground=FG, padding=(12, 6), borderwidth=0)
+        style.map("TButton", background=[("active", "#2b3644")])
+        style.configure("Accent.TButton", background=ACCENT, foreground="#07201f", padding=(12, 6))
+        style.map("Accent.TButton", background=[("active", "#57ded7")])
+        style.configure("TCombobox", fieldbackground=PANEL_2, background=PANEL_2, foreground=FG)
+        style.configure("TEntry", fieldbackground=PANEL_2, foreground=FG)
+        style.configure(
+            "Treeview",
+            background=PANEL,
+            fieldbackground=PANEL,
+            foreground=FG,
+            rowheight=24,
+            borderwidth=0,
+        )
+        style.configure(
+            "Treeview.Heading",
+            background=PANEL_2,
+            foreground=MUTED,
+            font=("Segoe UI", 9, "bold"),
+            borderwidth=0,
+        )
+        style.map("Treeview", background=[("selected", "#264653")])
+        style.configure("Vertical.TScrollbar", background=PANEL_2, troughcolor=BG, borderwidth=0)
+
+    def _build_header(self) -> None:
+        head = ttk.Frame(self, padding=(19, 14, 19, 6))
+        head.pack(fill="x")
+        left = ttk.Frame(head)
+        left.pack(side="left")
+        ttk.Label(left, text="IDS Console", style="H1.TLabel").pack(anchor="w")
+        ttk.Label(
+            left,
+            text="NSL-KDD detection · kill chain · alert correlation",
+            style="Muted.TLabel",
+        ).pack(anchor="w")
+
+    def _build_tabs(self) -> None:
+        self.tabs = ttk.Notebook(self)
+        self.tabs.pack(fill="both", expand=True, padx=16, pady=(6, 16))
+
+        self.tab_overview = ttk.Frame(self.tabs, padding=12)
+        self.tab_alerts = ttk.Frame(self.tabs, padding=12)
+        self.tab_incidents = ttk.Frame(self.tabs, padding=12)
+        self.tab_predict = ttk.Frame(self.tabs, padding=12)
+        for frame, text in (
+            (self.tab_overview, "Overview"),
+            (self.tab_alerts, "Alerts"),
+            (self.tab_incidents, "Incidents"),
+            (self.tab_predict, "Predict"),
+        ):
+            self.tabs.add(frame, text=text)
+
+        self._build_overview()
+        self._build_alerts()
+        self._build_incidents()
+        self._build_predict()
+
+    # ---------- helpers ----------
+    def _tree(self, parent, columns, widths, height=12) -> ttk.Treeview:
+        wrap = ttk.Frame(parent)
+        wrap.pack(fill="both", expand=True)
+        tree = ttk.Treeview(wrap, columns=[c for c, _ in columns], show="headings", height=height)
+        for key, title in columns:
+            tree.heading(key, text=title)
+            tree.column(key, width=widths.get(key, 120), anchor="w", stretch=True)
+        scroll = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        for name, color in SEV_COLOR.items():
+            tree.tag_configure(name, foreground=color)
+        return tree
+
+    def _card(self, parent, label: str) -> ttk.Frame:
+        card = ttk.Frame(parent, style="Card.TFrame", padding=(14, 10))
+        ttk.Label(card, text=label.upper(), style="CardMuted.TLabel").pack(anchor="w")
+        value = ttk.Label(card, text="—", style="Value.TLabel")
+        value.pack(anchor="w")
+        note = ttk.Label(card, text="", style="CardMuted.TLabel")
+        note.pack(anchor="w")
+        card.value = value  # type: ignore[attr-defined]
+        card.note = note  # type: ignore[attr-defined]
+        return card
+
+    # ---------- overview ----------
+    def _build_overview(self) -> None:
+        root = self.tab_overview
+
+        cards = ttk.Frame(root)
+        cards.pack(fill="x")
+        self.card_alerts = self._card(cards, "IDS alerts")
+        self.card_attacks = self._card(cards, "Attack predictions")
+        self.card_malware = self._card(cards, "Malware samples")
+        self.card_incidents = self._card(cards, "Correlated incidents")
+        for i, card in enumerate(
+            (self.card_alerts, self.card_attacks, self.card_malware, self.card_incidents)
+        ):
+            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
+            cards.columnconfigure(i, weight=1)
+
+        middle = ttk.Frame(root)
+        middle.pack(fill="x", pady=(14, 0))
+        self.sev_canvas = self._chart_box(middle, "Severity", 0)
+        self.stage_canvas = self._chart_box(middle, "Kill-chain stage", 1)
+
+        ttk.Label(root, text="LATEST ALERTS", style="H2.TLabel").pack(anchor="w", pady=(16, 6))
+        columns = [
+            ("id", "ID"), ("ts", "Time"), ("src", "Source"), ("dst", "Target"),
+            ("service", "Service"), ("stage", "Stage"), ("severity", "Severity"), ("score", "Score"),
+        ]
+        self.overview_tree = self._tree(
+            root, columns, {"id": 50, "ts": 150, "src": 110, "dst": 110,
+                            "service": 100, "stage": 150, "severity": 90, "score": 70},
+            height=7,
+        )
+        self.overview_tree.column("score", anchor="e")
+
+    def _chart_box(self, parent, title: str, column: int) -> tk.Canvas:
+        box = ttk.Frame(parent, style="Card.TFrame", padding=(14, 10))
+        box.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 12, 0))
+        parent.columnconfigure(column, weight=1)
+        ttk.Label(box, text=title.upper(), style="CardMuted.TLabel").pack(anchor="w")
+        canvas = tk.Canvas(box, bg=PANEL, highlightthickness=0, height=150)
+        canvas.pack(fill="x", expand=True)
+        canvas.data = []  # type: ignore[attr-defined]
+        canvas.bind("<Configure>", lambda _e, c=canvas: self._draw_bars(c))
+        return canvas
+
+    def _draw_bars(self, canvas: tk.Canvas) -> None:
+        canvas.delete("all")
+        data = getattr(canvas, "data", [])
+        width = canvas.winfo_width() or 420
+        row_h = 26
+        label_w = 120
+        count_w = 62
+        top = max((d["count"] for d in data), default=0) or 1
+        for i, item in enumerate(data):
+            y = 6 + i * row_h
+            canvas.create_text(0, y + 8, text=item["label"], anchor="w", fill=MUTED, font=("Segoe UI", 9))
+            track_x = label_w
+            track_w = max(width - label_w - count_w - 8, 40)
+            canvas.create_rectangle(track_x, y + 3, track_x + track_w, y + 13,
+                                    fill=PANEL_2, outline="")
+            fill_w = max(track_w * item["count"] / top, 2)
+            color = SEV_COLOR.get(item["label"].lower(), ACCENT)
+            canvas.create_rectangle(track_x, y + 3, track_x + fill_w, y + 13, fill=color, outline="")
+            canvas.create_text(width, y + 8, text=f"{item['count']:,}", anchor="e",
+                               fill=FG, font=("Segoe UI", 9))
+
+    def load_overview(self) -> None:
+        if not DB_PATH.exists():
+            return
+        alerts = one("SELECT COUNT(*) FROM ids_alerts")
+        attacks = one("SELECT COUNT(*) FROM ids_alerts WHERE prediction = 'attack'")
+        malware = one("SELECT COUNT(*) FROM malware_samples")
+        incidents = one("SELECT COUNT(*) FROM correlated_incidents")
+        window = query("SELECT MIN(ts) AS a, MAX(ts) AS b FROM ids_alerts")[0]
+
+        self.card_alerts.value.config(text=f"{alerts:,}")
+        self.card_alerts.note.config(text=f"{window['a']} to {window['b']}")
+        self.card_attacks.value.config(text=f"{attacks:,}")
+        self.card_attacks.note.config(
+            text=f"{(100 * attacks / alerts) if alerts else 0:.1f}% of alerts"
+        )
+        self.card_malware.value.config(text=f"{malware:,}")
+        self.card_malware.note.config(text="TUANDROMD classifier")
+        self.card_incidents.value.config(text=f"{incidents:,}")
+        self.card_incidents.note.config(text="alert + malware pairing")
+
+        self.sev_canvas.data = [
+            {"label": r["label"], "count": r["count"]}
+            for r in query(
+                "SELECT severity AS label, COUNT(*) AS count FROM ids_alerts "
+                "GROUP BY severity ORDER BY count DESC"
+            )
+        ]
+        self.stage_canvas.data = [
+            {"label": r["label"], "count": r["count"]}
+            for r in query(
+                "SELECT stage AS label, COUNT(*) AS count FROM ids_alerts "
+                "GROUP BY stage ORDER BY count DESC"
+            )
+        ]
+        self._draw_bars(self.sev_canvas)
+        self._draw_bars(self.stage_canvas)
+
+        self.overview_tree.delete(*self.overview_tree.get_children())
+        for r in query("SELECT * FROM ids_alerts ORDER BY id DESC LIMIT 8"):
+            self.overview_tree.insert(
+                "", "end",
+                values=(r["id"], r["ts"], r["src"], r["dst"], r["service"],
+                        r["stage"], r["severity"], r["score"]),
+                tags=(r["severity"],),
+            )
+
+    # ---------- alerts ----------
+    def _build_alerts(self) -> None:
+        root = self.tab_alerts
+        bar = ttk.Frame(root)
+        bar.pack(fill="x")
+
+        ttk.Label(bar, text="Severity").pack(side="left", padx=(0, 6))
+        self.f_severity = ttk.Combobox(bar, width=12, state="readonly", values=["Any"])
+        self.f_severity.set("Any")
+        self.f_severity.pack(side="left", padx=(0, 12))
+
+        ttk.Label(bar, text="Stage").pack(side="left", padx=(0, 6))
+        self.f_stage = ttk.Combobox(bar, width=20, state="readonly", values=["Any"])
+        self.f_stage.set("Any")
+        self.f_stage.pack(side="left", padx=(0, 12))
+
+        ttk.Label(bar, text="Search host or service").pack(side="left", padx=(0, 6))
+        self.f_search = ttk.Entry(bar, width=24)
+        self.f_search.pack(side="left", padx=(0, 12))
+        self.f_search.bind("<Return>", lambda _e: self.load_alerts(1))
+
+        ttk.Button(bar, text="Apply", style="Accent.TButton",
+                   command=lambda: self.load_alerts(1)).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="Reset", command=self.reset_filters).pack(side="left")
+
+        self.alerts_count = ttk.Label(root, text="", style="Muted.TLabel")
+        self.alerts_count.pack(anchor="w", pady=(10, 6))
+
+        columns = [
+            ("id", "ID"), ("ts", "Time"), ("src", "Source"), ("dst", "Target"),
+            ("protocol", "Proto"), ("service", "Service"), ("flag", "Flag"),
+            ("stage", "Stage"), ("severity", "Severity"), ("score", "Score"),
+        ]
+        self.alerts_tree = self._tree(
+            root, columns,
+            {"id": 55, "ts": 145, "src": 110, "dst": 110, "protocol": 65,
+             "service": 90, "flag": 60, "stage": 140, "severity": 85, "score": 65},
+            height=18,
+        )
+        self.alerts_tree.column("score", anchor="e")
+
+        pager = ttk.Frame(root)
+        pager.pack(fill="x", pady=(8, 0))
+        self.btn_prev = ttk.Button(pager, text="Previous", command=lambda: self.load_alerts(self.page - 1))
+        self.btn_prev.pack(side="left")
+        self.page_label = ttk.Label(pager, text="", style="Muted.TLabel")
+        self.page_label.pack(side="left", padx=12)
+        self.btn_next = ttk.Button(pager, text="Next", command=lambda: self.load_alerts(self.page + 1))
+        self.btn_next.pack(side="left")
+
+        self.page = 1
+        self.pages = 1
+
+    def _fill_filter_options(self) -> None:
+        if not DB_PATH.exists():
+            return
+        sev = ["Any"] + [r[0] for r in query("SELECT DISTINCT severity FROM ids_alerts ORDER BY 1")]
+        stage = ["Any"] + [r[0] for r in query("SELECT DISTINCT stage FROM ids_alerts ORDER BY 1")]
+        self.f_severity.config(values=sev)
+        self.f_stage.config(values=stage)
+
+    def reset_filters(self) -> None:
+        self.f_severity.set("Any")
+        self.f_stage.set("Any")
+        self.f_search.delete(0, "end")
+        self.load_alerts(1)
+
+    def load_alerts(self, page: int) -> None:
+        if not DB_PATH.exists():
+            return
+        where, args = [], []
+        severity = self.f_severity.get()
+        stage = self.f_stage.get()
+        text = self.f_search.get().strip()
+        if severity and severity != "Any":
+            where.append("severity = ?")
+            args.append(severity)
+        if stage and stage != "Any":
+            where.append("stage = ?")
+            args.append(stage)
+        if text:
+            where.append("(src LIKE ? OR dst LIKE ? OR service LIKE ?)")
+            args.extend([f"%{text}%"] * 3)
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+
+        total = one(f"SELECT COUNT(*) FROM ids_alerts{clause}", tuple(args))
+        pages = max((total + PER_PAGE - 1) // PER_PAGE, 1)
+        page = min(max(page, 1), pages)
+        self.page, self.pages = page, pages
+
+        rows = query(
+            f"SELECT * FROM ids_alerts{clause} ORDER BY id DESC LIMIT ? OFFSET ?",
+            tuple(args) + (PER_PAGE, (page - 1) * PER_PAGE),
+        )
+        self.alerts_tree.delete(*self.alerts_tree.get_children())
+        for r in rows:
+            self.alerts_tree.insert(
+                "", "end",
+                values=(r["id"], r["ts"], r["src"], r["dst"], r["protocol"], r["service"],
+                        r["flag"], r["stage"], r["severity"], r["score"]),
+                tags=(r["severity"],),
+            )
+        self.alerts_count.config(text=f"{total:,} alerts match")
+        self.page_label.config(text=f"Page {page} of {pages}")
+        self.btn_prev.state(["!disabled"] if page > 1 else ["disabled"])
+        self.btn_next.state(["!disabled"] if page < pages else ["disabled"])
+
+    # ---------- incidents ----------
+    def _build_incidents(self) -> None:
+        root = self.tab_incidents
+        ttk.Label(
+            root,
+            text="One incident pairs an IDS alert with a malware verdict. "
+                 "The risk score adds the alert severity and the malware probability.",
+            style="Muted.TLabel",
+        ).pack(anchor="w", pady=(0, 8))
+        columns = [
+            ("id", "#"), ("ts", "Alert time"), ("src", "Source"), ("dst", "Target"),
+            ("stage", "Stage"), ("severity", "Severity"), ("sample", "Sample"),
+            ("prob", "P(malware)"), ("risk", "Risk"),
+        ]
+        self.incidents_tree = self._tree(
+            root, columns,
+            {"id": 50, "ts": 145, "src": 100, "dst": 100, "stage": 140,
+             "severity": 85, "sample": 100, "prob": 90, "risk": 60},
+            height=20,
+        )
+        self.incidents_tree.column("prob", anchor="e")
+        self.incidents_tree.column("risk", anchor="e")
+
+    def load_incidents(self) -> None:
+        if not DB_PATH.exists():
+            return
+        rows = query(
+            "SELECT c.id, c.risk_score, a.ts, a.src, a.dst, a.stage, a.severity, "
+            "m.sample_id, m.probability "
+            "FROM correlated_incidents c "
+            "LEFT JOIN ids_alerts a ON a.id = c.alert_id "
+            "LEFT JOIN malware_samples m ON m.id = c.malware_id "
+            "ORDER BY c.risk_score DESC, c.id LIMIT 1000"
+        )
+        self.incidents_tree.delete(*self.incidents_tree.get_children())
+        for r in rows:
+            self.incidents_tree.insert(
+                "", "end",
+                values=(r["id"], r["ts"], r["src"], r["dst"], r["stage"],
+                        r["severity"], r["sample_id"], r["probability"], r["risk_score"]),
+                tags=(r["severity"] or "info",),
+            )
+
+    # ---------- predict ----------
+    def _build_predict(self) -> None:
+        root = self.tab_predict
+        ttk.Label(
+            root,
+            text="Score a CSV of NSL-KDD rows with the trained binary model.\n"
+                 "The file needs the 41 feature columns. Extra columns such as label are ignored.",
+            style="Muted.TLabel",
+            justify="left",
+        ).pack(anchor="w", pady=(0, 10))
+
+        bar = ttk.Frame(root)
+        bar.pack(fill="x")
+        self.predict_button = ttk.Button(
+            bar, text="Choose CSV and predict…", style="Accent.TButton", command=self.run_predict
+        )
+        self.predict_button.pack(side="left")
+        self.predict_status = ttk.Label(bar, text="No file yet.", style="Muted.TLabel")
+        self.predict_status.pack(side="left", padx=12)
+
+        self.summary = ttk.Frame(root)
+        self.summary.pack(fill="x", pady=(12, 8))
+
+        columns = [("row", "Row"), ("prediction", "Prediction"), ("score", "Score"),
+                   ("severity", "Severity"), ("protocol_type", "Protocol"),
+                   ("service", "Service"), ("flag", "Flag")]
+        self.predict_tree = self._tree(
+            root, columns,
+            {"row": 60, "prediction": 110, "score": 80, "severity": 100,
+             "protocol_type": 90, "service": 120, "flag": 80},
+            height=16,
+        )
+        self.predict_tree.column("score", anchor="e")
+
+    def _get_model(self):
+        if self._model is None:
+            import joblib
+
+            self._model = joblib.load(MODEL_PATH)
+        return self._model
+
+    def run_predict(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Choose a CSV of NSL-KDD rows",
+            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        if not MODEL_PATH.exists():
+            messagebox.showerror("No model", "output/ids_binary.joblib was not found.")
+            return
+
+        self.predict_status.config(text="Scoring…")
+        self.update_idletasks()
+
+        try:
+            import pandas as pd
+
+            df = pd.read_csv(path)
+        except Exception as exc:
+            self.predict_status.config(text="Cannot read the file.")
+            messagebox.showerror("Cannot read the CSV", str(exc))
+            return
+
+        missing = [c for c in FEATURES if c not in df.columns]
+        if missing:
+            self.predict_status.config(text="Columns missing.")
+            messagebox.showerror(
+                "Columns missing",
+                "The CSV needs these columns:\n" + ", ".join(missing[:10]),
+            )
+            return
+        if df.empty:
+            messagebox.showerror("Empty file", "The CSV has no rows.")
+            return
+
+        try:
+            model = self._get_model()
+            X = df[FEATURES]
+            pred = model.predict(X)
+            proba = model.predict_proba(X)
+            classes = list(model.classes_)
+            idx = classes.index("attack") if "attack" in classes else -1
+            scores = [float(s) for s in proba[:, idx]]
+        except Exception as exc:
+            self.predict_status.config(text="Scoring failed.")
+            messagebox.showerror("Scoring failed", str(exc))
+            return
+
+        severities = [severity_for(s) for s in scores]
+        self.predict_tree.delete(*self.predict_tree.get_children())
+        for i in range(min(len(df), PREVIEW_ROWS)):
+            self.predict_tree.insert(
+                "", "end",
+                values=(i + 1, pred[i], round(scores[i], 4), severities[i],
+                        df["protocol_type"].iat[i] if "protocol_type" in df else "",
+                        df["service"].iat[i] if "service" in df else "",
+                        df["flag"].iat[i] if "flag" in df else ""),
+                tags=(severities[i],),
+            )
+
+        attacks = sum(1 for p in pred if p == "attack")
+        high = sum(1 for s in severities if s in ("high", "critical"))
+        mean_score = sum(scores) / len(scores) if scores else 0.0
+        self.predict_status.config(text=f"Scored {len(df):,} rows from {Path(path).name}")
+
+        for child in self.summary.winfo_children():
+            child.destroy()
+        for i, (label, text) in enumerate(
+            (
+                ("Rows scored", f"{len(df):,}"),
+                ("Predicted attack", f"{attacks:,}"),
+                ("High or critical", f"{high:,}"),
+                ("Mean attack score", f"{mean_score:.4f}"),
+            )
+        ):
+            card = self._card(self.summary, label)
+            card.value.config(text=text, font=("Segoe UI", 16, "bold"))
+            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
+            self.summary.columnconfigure(i, weight=1)
+
+
+def self_test() -> int:
+    """Build the window without showing it, load data, then exit."""
+    app = App()
+    app.withdraw()
+    app.load_overview()
+    app._fill_filter_options()
+    app.load_alerts(1)
+    app.load_incidents()
+    app.update()
+    has_rows = len(app.alerts_tree.get_children()) > 0
+    app.destroy()
+    return 0 if has_rows else 1
+
+
+def main() -> None:
+    app = App()
+    app.load_overview()
+    app._fill_filter_options()
+    app.load_alerts(1)
+    app.load_incidents()
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        raise SystemExit(self_test())
+    main()

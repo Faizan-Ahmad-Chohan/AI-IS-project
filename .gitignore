@@ -6,3 +6,7 @@ __pycache__/
 .venv/
 *.joblib
 output/
+dist/
+build/
+*.spec
+IDSApp.exe

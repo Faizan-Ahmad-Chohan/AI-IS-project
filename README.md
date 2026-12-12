@@ -13,14 +13,14 @@ In scope:
 
 Out of scope (not yet built):
 - Security report and AI report (6-10 pages each).
-- Demo script and live alert dashboard.
+- Live packet capture on a real network.
 
 ## Data
 - Raw data lives in `data/raw/` (NSL-KDD, UNSW-NB15, CIC-IDS2017). Do not modify it.
 - Processed splits are written to `data/processed/` by `src/preprocess.py`.
 
 ## How to run (local Jupyter)
-1. Use the existing venv: `ids_lab/.venv` (Python 3.14).
+1. Use the project venv: `.venv` (Python 3.14).
 2. Install deps if missing:
    `pip install pandas numpy scikit-learn matplotlib seaborn joblib jupyter imbalanced-learn`
 3. Preprocess (optional, creates `data/processed/`):
@@ -40,3 +40,22 @@ Out of scope (not yet built):
 ## Quick checks
 - Leak checks only: `python src/preprocess.py --check`
 - Full preprocess: `python src/preprocess.py`
+
+## Desktop app (Windows .exe)
+`IDSApp.exe` is a native window. It needs no browser and no server.
+It reads `output/alerts.db` (read-only) and scores new CSVs with `output/ids_binary.joblib`.
+
+- Start: double-click `IDSApp.exe` (or the **IDS App** shortcut on the Desktop).
+- Tabs: Overview, Alerts, Incidents, Predict.
+- The database and the model are packed inside the exe. It also uses the
+  `output/` folder next to the exe when that folder exists.
+
+Rebuild the exe after a code change:
+
+```
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed ^
+  --name IDSApp --add-data "output/alerts.db;output" ^
+  --add-data "output/ids_binary.joblib;output" desktop_app.py
+```
+
+Run the app from source: `.venv\Scripts\python.exe desktop_app.py`
