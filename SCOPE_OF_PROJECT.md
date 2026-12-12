@@ -43,8 +43,7 @@ counts, error rates and connection counts), the system must decide:
 5. **Can the same model score live traffic from this laptop?** (a desktop tab
    that reads real packets)
 
-The results must be reported with **precision, recall, F1-score, false positive
-rate (FPR) and a confusion matrix**. Accuracy is never reported alone.
+The results must be reported with **precision, recall, F1-score, false positive rate (FPR) and a confusion matrix**. Accuracy is never reported alone.
 
 ---
 
