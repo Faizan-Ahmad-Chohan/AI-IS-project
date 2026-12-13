@@ -249,6 +249,7 @@ class LiveCapturer:
         }
         self._flows: dict[tuple, _Flow] = {}
         self._history: deque = deque(maxlen=HOST_WINDOW * 4)
+        self._recent: deque = deque(maxlen=200)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -266,6 +267,7 @@ class LiveCapturer:
         )
         self._flows.clear()
         self._history.clear()
+        self._recent.clear()
         self._errors = 0
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -280,6 +282,10 @@ class LiveCapturer:
     def stop(self) -> None:
         self._stop.set()
         self.stats["running"] = False
+
+    def recent_flows(self) -> list[dict]:
+        with self._lock:
+            return list(reversed(self._recent))
 
     # ---------- threads ----------
     def _sniff(self, iface: str, bpf: str) -> None:
@@ -380,6 +386,18 @@ class LiveCapturer:
             self.stats["error"] = f"Scoring failed: {exc}"
             return
 
+        severity = self.severity_fn(score)
+        with self._lock:
+            self._recent.append({
+                "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "src": flow.src,
+                "dst": flow.dst,
+                "service": row["service"],
+                "flag": row["flag"],
+                "prediction": pred,
+                "score": round(score, 4),
+                "severity": severity,
+            })
         if pred == "attack":
             self.stats["attacks"] += 1
             self._save(row, pred, score, flow)

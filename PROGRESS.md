@@ -27,6 +27,13 @@
 - Npcap 1.90 installed on the demo laptop (driver `npcap` running, `wpcap.dll` and `Packet.dll` in System32).
 - Checked on the real card: 12 s capture around 3 web requests gave 149 packets, 33 flows, 32 flow called normal, 1 flow called attack (http, flag S0, score 0.59, severity medium).
 
+## CSV samples for the Predict tab
+- The Predict tab needs a CSV with a header line of the 41 NSL-KDD feature names. The raw `KDDTest+.txt` and `KDDTrain+.txt` have no header, so the tab rejects them.
+- `src/make_csv_samples.py` writes `data/samples/KDDTest_mixed_20.csv` (10 normal + 10 attack), `KDDTest_200.csv`, and `KDDTrain_200.csv`. It reads `data/raw/` only; raw files are not changed.
+- `src/infer.py` scores a CSV offline with the same binary model. Checked: 20 rows scored, 6 called attack.
+- `data/` is git-ignored, so the sample CSV files stay on the laptop. Run the script again to rebuild them.
+- Button text fix: the accent buttons (Start capture, Apply, Choose CSV) had dark text on a dark background. The text color is now light.
+
 ## Evaluation metrics (NSL-KDD test set)
 Binary detection:
 
