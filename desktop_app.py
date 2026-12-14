@@ -14,37 +14,78 @@ Run:  python desktop_app.py
 
 from __future__ import annotations
 
+import ipaddress
+import os
 import sqlite3
+import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
+from PIL import Image, ImageDraw, ImageTk
+
 import live_capture
 from live_capture import FEATURES
 
-APP_TITLE = "IDS App — Intrusion Detection"
+APP_TITLE = "IDS Console — Network Intrusion Detection"
 PER_PAGE = 100
 PREVIEW_ROWS = 100
 
+# Deep Slate SOC palette inspired by SIEM / NIDS consoles.
+BG = "#0b111e"
+SIDEBAR = "#0f172a"
+TOPBAR = "#111a2e"
+PANEL = "#151f33"
+PANEL_HEAD = "#1b2842"
+PANEL_ALT = "#19253c"
+PANEL_HOVER = "#21314f"
+BORDER = "#263552"
+BORDER_BRIGHT = "#33476b"
 
-BG = "#e9ebe4"
-PANEL = "#f7f8f2"
-PANEL_2 = "#dfe3d8"
-LINE = "#c9cfc3"
-FG = "#14181a"
-INK = "#14181a"
-MUTED = "#5a6663"
-ACCENT = "#14181a"
+FG = "#f1f5f9"
+INK = "#f8fafc"
+MUTED = "#94a3b8"
+DIM = "#64748b"
+
+ACCENT = "#38bdf8"
+ACCENT_DARK = "#0284c7"
+ACCENT_BG = "#162d47"
+EMERALD = "#10b981"
+EMERALD_SOFT = "#34d399"
+CRIMSON = "#ef4444"
+AMBER = "#f59e0b"
+VIOLET = "#8b5cf6"
+
 SEV_COLOR = {
-    "critical": "#a8271a",
-    "high": "#a0570f",
-    "medium": "#7c6413",
-    "low": "#31597f",
-    "info": "#5a6663",
+    "critical": "#f87171",
+    "high": "#fb923c",
+    "medium": "#fbbf24",
+    "low": "#38bdf8",
+    "info": "#94a3b8",
+    "normal": "#34d399",
 }
+
+SEV_BADGE_BG = {
+    "critical": "#45121b",
+    "high": "#431f10",
+    "medium": "#3d2e0b",
+    "low": "#0f2e47",
+    "info": "#1e293b",
+    "normal": "#0c3529",
+}
+
+STAGE_COLORS = [
+    "#38bdf8",
+    "#10b981",
+    "#f59e0b",
+    "#8b5cf6",
+    "#f87171",
+    "#64748b",
+]
 
 FROZEN = getattr(sys, "frozen", False)
 BASE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -63,6 +104,8 @@ def resource(*parts: str) -> Path:
 DB_PATH = resource("output", "alerts.db")
 MODEL_PATH = resource("output", "ids_binary.joblib")
 LIVE_DB = BASE / "output" / "live_alerts.db"
+REPORT_DIR = BASE / "output" / "reports"
+BLOCK_PREFIX = "IDS block "
 
 
 def connect() -> sqlite3.Connection:
@@ -91,18 +134,259 @@ def severity_for(score: float) -> str:
     return "low"
 
 
+def _hex_rgb(code: str) -> tuple[int, int, int]:
+    h = code.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+
+def _mix_rgba(code: str, alpha: int) -> tuple[int, int, int, int]:
+    r, g, b = _hex_rgb(code)
+    return (r, g, b, alpha)
+
+
+def make_shield_icon(size: int = 34) -> ImageTk.PhotoImage:
+    """Draw a crisp anti-aliased shield logo icon for the top command bar."""
+    s = 2
+    w = size * s
+    im = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+
+    d.rounded_rectangle([2, 2, w - 3, w - 3], radius=16, fill=_mix_rgba("#0c243d", 255),
+                        outline=_mix_rgba(ACCENT, 220), width=3)
+    cx = w // 2
+    pts = [
+        (cx, 12),
+        (w - 14, 19),
+        (w - 15, int(w * 0.56)),
+        (cx, w - 11),
+        (15, int(w * 0.56)),
+        (14, 19),
+    ]
+    d.polygon(pts, fill=_mix_rgba(ACCENT_DARK, 180), outline=_mix_rgba("#7dd3fc", 255))
+    # Pulse line inside shield
+    py = int(w * 0.50)
+    d.line(
+        [(cx - 14, py), (cx - 6, py), (cx - 2, py - 9), (cx + 3, py + 9), (cx + 7, py), (cx + 14, py)],
+        fill=(248, 250, 252, 255),
+        width=3,
+        joint="curve",
+    )
+    return ImageTk.PhotoImage(im.resize((size, size), Image.Resampling.LANCZOS))
+
+
+def make_nav_icon(kind: str, color: str, size: int = 16) -> ImageTk.PhotoImage:
+    """Draw clean vector-style navigation icons at 2x scale."""
+    s = 2
+    w = size * s
+    im = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    c = _mix_rgba(color, 255)
+    lw = 3
+
+    if kind == "overview":
+        gap = 4
+        half = w // 2 - 2
+        d.rounded_rectangle([3, 3, half, half], radius=3, outline=c, width=lw)
+        d.rounded_rectangle([half + gap, 3, w - 4, half], radius=3, outline=c, width=lw)
+        d.rounded_rectangle([3, half + gap, half, w - 4], radius=3, outline=c, width=lw)
+        d.rounded_rectangle([half + gap, half + gap, w - 4, w - 4], radius=3, fill=c)
+    elif kind == "alerts":
+        cx = w // 2
+        d.polygon([(cx, 4), (w - 4, w - 5), (4, w - 5)], outline=c, width=lw)
+        d.line([(cx, 12), (cx, 19)], fill=c, width=lw)
+        d.ellipse([cx - 2, 22, cx + 2, 26], fill=c)
+    elif kind == "incidents":
+        d.rounded_rectangle([4, 9, 18, 23], radius=5, outline=c, width=lw)
+        d.rounded_rectangle([14, 9, 28, 23], radius=5, outline=c, width=lw)
+    elif kind == "predict":
+        d.polygon([(6, 3), (20, 3), (26, 9), (26, 28), (6, 28)], outline=c, width=lw)
+        d.line([(10, 14), (22, 14)], fill=c, width=2)
+        d.line([(10, 19), (22, 19)], fill=c, width=2)
+        d.line([(10, 24), (17, 24)], fill=c, width=2)
+    else:  # live
+        cx = cy = w // 2
+        d.ellipse([4, 4, w - 5, w - 5], outline=_mix_rgba(color, 130), width=2)
+        d.ellipse([9, 9, w - 10, w - 10], outline=_mix_rgba(color, 200), width=2)
+        d.ellipse([cx - 4, cy - 4, cx + 4, cy + 4], fill=c)
+
+    return ImageTk.PhotoImage(im.resize((size, size), Image.Resampling.LANCZOS))
+
+
+def make_kpi_badge(kind: str, bg_hex: str, size: int = 44) -> ImageTk.PhotoImage:
+    """Draw a TippingPoint-style colored rounded square icon badge for KPI cards."""
+    s = 2
+    w = size * s
+    im = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle([0, 0, w - 1, w - 1], radius=18, fill=_mix_rgba(bg_hex, 255))
+
+    white = (248, 250, 252, 255)
+    soft = (248, 250, 252, 180)
+    cx = cy = w // 2
+
+    if kind == "alerts":
+        d.polygon([(cx, 20), (w - 22, w - 22), (22, w - 22)], outline=white, width=4)
+        d.line([(cx, 35), (cx, 49)], fill=white, width=4)
+        d.ellipse([cx - 3, 55, cx + 3, 61], fill=white)
+    elif kind == "attacks":
+        pts = [(cx, 18), (w - 24, 26), (w - 25, 50), (cx, w - 18), (25, 50), (24, 26)]
+        d.polygon(pts, outline=white, width=4)
+        d.line([(cx - 10, cy - 6), (cx + 10, cy + 12)], fill=white, width=4)
+        d.line([(cx + 10, cy - 6), (cx - 10, cy + 12)], fill=white, width=4)
+    elif kind == "malware":
+        d.ellipse([28, 28, w - 28, w - 28], outline=white, width=4)
+        d.line([(cx, 20), (cx, w - 20)], fill=soft, width=3)
+        d.line([(20, cy), (w - 20, cy)], fill=soft, width=3)
+        d.ellipse([cx - 6, cy - 6, cx + 6, cy + 6], fill=white)
+    elif kind == "incidents":
+        d.rounded_rectangle([20, 32, 48, 56], radius=10, outline=white, width=4)
+        d.rounded_rectangle([40, 32, 68, 56], radius=10, outline=white, width=4)
+    elif kind == "packets":
+        d.line([(22, 56), (34, 42), (46, 48), (64, 28)], fill=white, width=4, joint="curve")
+        d.ellipse([60, 24, 68, 32], fill=white)
+        d.line([(22, 62), (66, 62)], fill=soft, width=3)
+    elif kind == "flows":
+        d.line([(22, 34), (62, 34)], fill=white, width=4)
+        d.polygon([(56, 26), (68, 34), (56, 42)], fill=white)
+        d.line([(26, 54), (66, 54)], fill=soft, width=4)
+        d.polygon([(32, 46), (20, 54), (32, 62)], fill=soft)
+    elif kind == "normal":
+        d.ellipse([22, 22, w - 22, w - 22], outline=white, width=4)
+        d.line([(32, 45), (41, 54), (57, 34)], fill=white, width=5, joint="curve")
+    else:  # rows / score
+        d.rounded_rectangle([22, 24, w - 22, w - 24], radius=6, outline=white, width=4)
+        d.line([(30, 38), (w - 30, 38)], fill=white, width=3)
+        d.line([(30, 50), (w - 38, 50)], fill=soft, width=3)
+
+    return ImageTk.PhotoImage(im.resize((size, size), Image.Resampling.LANCZOS))
+
+
+def find_local_process(ip: str, port: int) -> tuple[str, str]:
+    """Find the program on this laptop that talks to ip:port.
+
+    Returns (text, error). The text names the program and its process ID.
+    """
+    try:
+        run = subprocess.run(
+            ["netstat", "-ano"], capture_output=True, text=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception as exc:
+        return "", f"netstat failed: {exc}"
+
+    needle = f"{ip}:{port}"
+    pids: list[str] = []
+    for line in run.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 5 and parts[3].upper() == "ESTABLISHED" and needle in (parts[1], parts[2]):
+            if parts[4].isdigit() and parts[4] not in pids:
+                pids.append(parts[4])
+
+    if not pids:
+        return "", ("No open connection to this address now. "
+                     "Most flows close before they are scored.")
+
+    names = []
+    for pid in pids[:5]:
+        name = "?"
+        try:
+            out = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                capture_output=True, text=True, timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            ).stdout.strip()
+            if out:
+                name = out.split(",")[0].strip('"')
+        except Exception:
+            pass
+        names.append(f"{name} (PID {pid})")
+    return ", ".join(names), ""
+
+
+def _valid_ip(value: str) -> str:
+    """Return canonical IP text if value is a valid IPv4/IPv6 address, else ''."""
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return ""
+
+
+def firewall_block(ip: str) -> tuple[bool, str]:
+    """Add a Windows Firewall block rule for one address, both directions."""
+    clean_ip = _valid_ip(ip)
+    if not clean_ip:
+        return False, f"Invalid IP address: {ip!r}"
+    messages = []
+    for direction in ("in", "out"):
+        name = f"{BLOCK_PREFIX}{clean_ip} ({direction})"
+        cmd = [
+            "netsh", "advfirewall", "firewall", "add", "rule",
+            f"name={name}", f"dir={direction}", "action=block", f"remoteip={clean_ip}",
+        ]
+        try:
+            run = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=20,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception as exc:
+            return False, f"netsh failed: {exc}"
+        if run.returncode != 0:
+            return False, (run.stderr or run.stdout or "netsh returned an error").strip()
+        messages.append(name)
+    return True, "\n".join(messages)
+
+
+def firewall_unblock(ip: str) -> tuple[bool, str]:
+    """Remove the block rules that firewall_block made for this address."""
+    clean_ip = _valid_ip(ip)
+    if not clean_ip:
+        return False, f"Invalid IP address: {ip!r}"
+    removed = 0
+    for direction in ("in", "out"):
+        name = f"{BLOCK_PREFIX}{clean_ip} ({direction})"
+        try:
+            run = subprocess.run(
+                ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={name}"],
+                capture_output=True, text=True, timeout=20,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception as exc:
+            return False, f"netsh failed: {exc}"
+        if run.returncode == 0:
+            removed += 1
+    if not removed:
+        return False, f"No IDS block rule found for {clean_ip}."
+    return True, f"Removed {removed} rule(s) for {clean_ip}."
+
+
 class App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title(APP_TITLE)
-        self.geometry("1120x720")
-        self.minsize(940, 600)
+        screen_w = self.winfo_screenwidth()
+        screen_h = self.winfo_screenheight()
+        # Keep the whole window above the Windows taskbar on 1366x768 and larger screens.
+        width = min(1260, max(980, screen_w - 60))
+        height = min(700, max(560, screen_h - 104))
+        x = max(0, (screen_w - width) // 2)
+        self.geometry(f"{width}x{height}+{x}+8")
+        self.minsize(960, 560)
         self.configure(bg=BG)
+
         self._model = None
         self.capturer = None
         self._live_job = None
+        self._live_rows: dict[str, dict] = {}
+        self._live_signature = None
+        self._alert_rows: dict[str, dict] = {}
+        self._incident_rows: dict[str, dict] = {}
+        self._predict_rows: dict[str, dict] = {}
+        self._blocked: list[str] = []
         self._live_ifaces_filled = False
         self._iface_names: dict[str, str] = {}
+        self._img_refs: list[ImageTk.PhotoImage] = []
+        self._nav_icons: dict[str, tuple[ImageTk.PhotoImage, ImageTk.PhotoImage]] = {}
+        self.current = "overview"
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         available = {n.lower() for n in tkfont.families(self)}
@@ -120,73 +404,241 @@ class App(tk.Tk):
                 "Run the Part C notebook once, then start this app again.",
             )
 
-    # ---------- look ----------
+    # ---------- theme & helpers ----------
     def _styles(self) -> None:
+        self.option_add("*TCombobox*Listbox.background", PANEL_HEAD)
+        self.option_add("*TCombobox*Listbox.foreground", FG)
+        self.option_add("*TCombobox*Listbox.selectBackground", ACCENT_DARK)
+        self.option_add("*TCombobox*Listbox.selectForeground", INK)
+
         style = ttk.Style(self)
         style.theme_use("clam")
-        style.configure(".", background=BG, foreground=FG, font=("Segoe UI", 10))
+        style.configure(".", background=BG, foreground=FG, font=("Segoe UI", 9))
         style.configure("TFrame", background=BG)
-        style.configure("Card.TFrame", background=PANEL)
         style.configure("TLabel", background=BG, foreground=FG)
-        style.configure("Card.TLabel", background=PANEL, foreground=FG)
-        style.configure("Muted.TLabel", background=BG, foreground=MUTED, font=("Segoe UI", 9))
-        style.configure("CardMuted.TLabel", background=PANEL, foreground=MUTED, font=("Segoe UI", 9))
-        style.configure("H1.TLabel", background=BG, foreground=FG, font=(self.head_family, 16, "bold"))
-        style.configure("H2.TLabel", background=BG, foreground=MUTED, font=(self.head_family, 9, "bold"))
-        style.configure("Value.TLabel", background=PANEL, foreground=FG, font=(self.head_family, 22, "bold"))
-        style.configure("TNotebook", background=BG, borderwidth=0)
-        style.configure("TNotebook.Tab", background=PANEL, foreground=MUTED, padding=(16, 8))
-        style.map(
-            "TNotebook.Tab",
-            background=[("selected", PANEL_2)],
-            foreground=[("selected", ACCENT)],
+
+        style.configure(
+            "TButton",
+            background=PANEL_HEAD, foreground=FG,
+            padding=(11, 5), borderwidth=0, relief="flat",
+            font=("Segoe UI", 9, "bold"),
         )
-        style.configure("TButton", background=PANEL_2, foreground=FG, padding=(12, 6), borderwidth=0)
-        style.map("TButton", background=[("active", "#d2d7c9")], foreground=[("active", INK)])
-        style.configure("Accent.TButton", background=ACCENT, foreground=BG, padding=(12, 6))
-        style.map("Accent.TButton", background=[("active", "#2b3236")], foreground=[("active", BG)])
-        style.configure("TCombobox", fieldbackground=PANEL_2, background=PANEL_2, foreground=FG)
-        style.configure("TEntry", fieldbackground=PANEL_2, foreground=FG)
+        style.map(
+            "TButton",
+            background=[("active", PANEL_HOVER), ("disabled", PANEL)],
+            foreground=[("active", INK), ("disabled", DIM)],
+        )
+        style.configure(
+            "Accent.TButton",
+            background=ACCENT_DARK, foreground=INK,
+            padding=(12, 5), borderwidth=0, relief="flat",
+            font=("Segoe UI", 9, "bold"),
+        )
+        style.map(
+            "Accent.TButton",
+            background=[("active", "#0369a1"), ("disabled", PANEL_HEAD)],
+            foreground=[("active", INK), ("disabled", DIM)],
+        )
+        style.configure(
+            "LiveGo.TButton",
+            background="#059669", foreground=INK,
+            padding=(13, 5), borderwidth=0, relief="flat",
+            font=("Segoe UI", 9, "bold"),
+        )
+        style.map(
+            "LiveGo.TButton",
+            background=[("active", "#047857")],
+            foreground=[("active", INK)],
+        )
+        style.configure(
+            "Signal.TButton",
+            background="#dc2626", foreground=INK,
+            padding=(11, 5), borderwidth=0, relief="flat",
+            font=("Segoe UI", 9, "bold"),
+        )
+        style.map(
+            "Signal.TButton",
+            background=[("active", "#b91c1c"), ("disabled", "#2a1820")],
+            foreground=[("active", INK), ("disabled", "#7f555b")],
+        )
+        style.configure(
+            "TCombobox",
+            fieldbackground=PANEL_HEAD, background=PANEL_HEAD,
+            foreground=FG, arrowcolor=ACCENT, bordercolor=BORDER,
+            lightcolor=BORDER, darkcolor=BORDER, padding=4,
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", PANEL_HEAD)],
+            foreground=[("readonly", FG)],
+        )
+        style.configure(
+            "TEntry",
+            fieldbackground=PANEL_HEAD, foreground=FG,
+            insertcolor=ACCENT, bordercolor=BORDER,
+            lightcolor=BORDER, darkcolor=BORDER, padding=4,
+        )
+        # Strip clam's bright outer Treeview border so tables sit cleanly inside SOC cards.
+        style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
         style.configure(
             "Treeview",
-            background=PANEL,
-            fieldbackground=PANEL,
-            foreground=FG,
-            rowheight=24,
-            borderwidth=0,
+            background=PANEL, fieldbackground=PANEL, foreground=FG,
+            rowheight=25, borderwidth=0, relief="flat",
+            font=("Segoe UI", 9),
         )
         style.configure(
             "Treeview.Heading",
-            background=PANEL_2,
-            foreground=MUTED,
+            background=PANEL_HEAD, foreground=MUTED,
             font=(self.head_family, 9, "bold"),
-            borderwidth=0,
+            borderwidth=0, relief="flat", padding=(8, 6),
         )
-        style.map("Treeview", background=[("selected", "#264653")])
-        style.configure("Vertical.TScrollbar", background=PANEL_2, troughcolor=BG, borderwidth=0)
+        style.map("Treeview.Heading", background=[("active", PANEL_HOVER)], foreground=[("active", INK)])
+        style.map("Treeview", background=[("selected", "#1d4ed8")], foreground=[("selected", "#ffffff")])
+        style.configure(
+            "Vertical.TScrollbar",
+            background="#263552", troughcolor=PANEL,
+            arrowcolor=MUTED, bordercolor=PANEL,
+            darkcolor="#263552", lightcolor="#263552", relief="flat",
+        )
+        style.map("Vertical.TScrollbar", background=[("active", BORDER_BRIGHT)])
 
+    def _panel(self, parent, title: str | None = None, right_widget_fn=None) -> tuple[tk.Frame, tk.Frame]:
+        """Create a bordered SOC card panel with an optional dark title header strip."""
+        outer = tk.Frame(parent, bg=BORDER)
+        inner = tk.Frame(outer, bg=PANEL)
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+        if title is not None:
+            head = tk.Frame(inner, bg=PANEL_HEAD, height=30)
+            head.pack(fill="x")
+            head.pack_propagate(False)
+            tk.Label(
+                head, text=title.upper(), bg=PANEL_HEAD, fg=MUTED,
+                font=(self.head_family, 9, "bold"), padx=11,
+            ).pack(side="left", fill="y")
+            if right_widget_fn is not None:
+                right_widget_fn(head)
+            tk.Frame(inner, bg=BORDER, height=1).pack(fill="x")
+        body = tk.Frame(inner, bg=PANEL)
+        body.pack(fill="both", expand=True)
+        return outer, body
+
+    def _tree(self, parent, columns, widths, height=12, title: str | None = None,
+              right_widget_fn=None) -> tuple[ttk.Treeview, tk.Frame]:
+        outer, body = self._panel(parent, title=title, right_widget_fn=right_widget_fn)
+        tree = ttk.Treeview(body, columns=[c for c, _ in columns], show="headings", height=height)
+        for key, heading in columns:
+            tree.heading(key, text=heading)
+            tree.column(key, width=widths.get(key, 110), anchor="w", stretch=True)
+        scroll = ttk.Scrollbar(body, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        tree.tag_configure("odd", background=PANEL)
+        tree.tag_configure("even", background=PANEL_ALT)
+        for name, color in SEV_COLOR.items():
+            tree.tag_configure(name, foreground=color)
+        return tree, outer
+
+    def _kpi_card(self, parent, label: str, icon_kind: str, badge_bg: str, accent_hex: str) -> tk.Frame:
+        """Create a TippingPoint-inspired KPI card with a colored left icon tile."""
+        outer = tk.Frame(parent, bg=BORDER)
+        inner = tk.Frame(outer, bg=PANEL)
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+
+        # Thin top accent bar for visual distinction
+        tk.Frame(inner, bg=accent_hex, height=2).pack(fill="x")
+
+        row = tk.Frame(inner, bg=PANEL)
+        row.pack(fill="both", expand=True, padx=11, pady=8)
+
+        icon = make_kpi_badge(icon_kind, badge_bg, size=38)
+        self._img_refs.append(icon)
+        tk.Label(row, image=icon, bg=PANEL, bd=0).pack(side="left", padx=(0, 10))
+
+        text_col = tk.Frame(row, bg=PANEL)
+        text_col.pack(side="left", fill="both", expand=True)
+        tk.Label(text_col, text=label.upper(), bg=PANEL, fg=MUTED,
+                 font=(self.head_family, 8, "bold"), anchor="w").pack(anchor="w")
+        value = tk.Label(text_col, text="—", bg=PANEL, fg=INK,
+                         font=(self.head_family, 18, "bold"), anchor="w")
+        value.pack(anchor="w")
+        note = tk.Label(text_col, text="", bg=PANEL, fg=DIM,
+                        font=("Segoe UI", 8), anchor="w")
+        note.pack(anchor="w")
+
+        outer.value = value  # type: ignore[attr-defined]
+        outer.note = note  # type: ignore[attr-defined]
+        return outer
+
+    # ---------- header & navigation ----------
     def _build_header(self) -> None:
-        head = tk.Frame(self, bg=BG)
-        head.pack(fill="x", padx=(22, 22), pady=(16, 0))
-        left = tk.Frame(head, bg=BG)
-        left.pack(side="left")
-        ttk.Label(left, text="IDS Console", style="H1.TLabel").pack(anchor="w")
-        ttk.Label(left, text="nsl-kdd / random forest / kill chain", style="Mono.TLabel").pack(anchor="w", pady=(2, 0))
-        bar = tk.Frame(self, bg=INK, height=3)
-        bar.pack(fill="x", padx=(22, 22), pady=(10, 0))
+        head = tk.Frame(self, bg=TOPBAR, height=58)
+        head.pack(fill="x")
+        head.pack_propagate(False)
+
+        left = tk.Frame(head, bg=TOPBAR)
+        left.pack(side="left", padx=(16, 0), pady=8)
+
+        shield = make_shield_icon(34)
+        self._img_refs.append(shield)
+        tk.Label(left, image=shield, bg=TOPBAR, bd=0).pack(side="left", padx=(0, 10))
+
+        titles = tk.Frame(left, bg=TOPBAR)
+        titles.pack(side="left")
+        tk.Label(titles, text="IDS CONSOLE", bg=TOPBAR, fg=INK,
+                 font=(self.head_family, 14, "bold")).pack(anchor="w")
+        tk.Label(titles, text="NSL-KDD · RANDOM FOREST · KILL-CHAIN TELEMETRY",
+                 bg=TOPBAR, fg=MUTED, font=(self.mono_family, 8)).pack(anchor="w")
+
+        right = tk.Frame(head, bg=TOPBAR)
+        right.pack(side="right", padx=(0, 18))
+
+        # Status pills on the right (SolarWinds SEM / Darktrace style)
+        self.hdr_live_pill = tk.Frame(right, bg="#16253b", cursor="hand2")
+        self.hdr_live_pill.pack(side="right", padx=(8, 0))
+        self.hdr_live_dot = tk.Label(self.hdr_live_pill, text="●", bg="#16253b", fg=DIM,
+                                     font=("Segoe UI", 9), padx=6)
+        self.hdr_live_dot.pack(side="left")
+        self.hdr_live_txt = tk.Label(self.hdr_live_pill, text="CAPTURE STANDBY", bg="#16253b",
+                                     fg=MUTED, font=(self.head_family, 8, "bold"), padx=6, pady=5)
+        self.hdr_live_txt.pack(side="left", padx=(0, 6))
+        for w in (self.hdr_live_pill, self.hdr_live_dot, self.hdr_live_txt):
+            w.bind("<Button-1>", lambda _e: self._show_tab("live"))
+
+        model_pill = tk.Frame(right, bg="#172338")
+        model_pill.pack(side="right")
+        tk.Label(
+            model_pill, text="MODEL: RF BINARY", bg="#172338", fg=ACCENT,
+            font=(self.mono_family, 8, "bold"), padx=10, pady=5,
+        ).pack()
+
+        tk.Frame(self, bg=BORDER, height=1).pack(fill="x")
+
+    def _set_header_live_status(self, state: str) -> None:
+        if state == "running":
+            bg, dot_fg, txt_fg, text = "#0b3326", EMERALD_SOFT, EMERALD_SOFT, "LIVE MONITORING"
+        elif state == "warning":
+            bg, dot_fg, txt_fg, text = "#3a250b", AMBER, AMBER, "SETUP NEEDED"
+        else:
+            bg, dot_fg, txt_fg, text = "#16253b", DIM, MUTED, "CAPTURE STANDBY"
+        self.hdr_live_pill.configure(bg=bg)
+        self.hdr_live_dot.configure(bg=bg, fg=dot_fg)
+        self.hdr_live_txt.configure(bg=bg, fg=txt_fg, text=text)
 
     def _build_tabs(self) -> None:
         shell = tk.Frame(self, bg=BG)
-        shell.pack(fill="both", expand=True, padx=(0, 22), pady=(0, 18))
+        shell.pack(fill="both", expand=True)
 
-        rail = tk.Frame(shell, bg=BG, width=196)
-        rail.pack(side="left", fill="y", padx=(22, 0), pady=(14, 0))
+        rail = tk.Frame(shell, bg=SIDEBAR, width=196)
+        rail.pack(side="left", fill="y")
         rail.pack_propagate(False)
         self._rail = rail
-        self._nav: dict[str, tuple[tk.Frame, tk.Frame, tk.Label]] = {}
+        self._nav: dict[str, tuple[tk.Frame, tk.Frame, tk.Label, tk.Label]] = {}
+
+        tk.Frame(shell, bg=BORDER, width=1).pack(side="left", fill="y")
 
         body = tk.Frame(shell, bg=BG)
-        body.pack(side="left", fill="both", expand=True, padx=(18, 0), pady=(14, 0))
+        body.pack(side="left", fill="both", expand=True, padx=16, pady=14)
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=1)
 
@@ -198,8 +650,8 @@ class App(tk.Tk):
             "live": "Live capture",
         }
         self.pages: dict[str, ttk.Frame] = {}
-        for key, title in pages.items():
-            page = ttk.Frame(body, style="TFrame", padding=(0, 0))
+        for key in pages:
+            page = ttk.Frame(body, style="TFrame", padding=0)
             page.grid(row=0, column=0, sticky="nsew")
             self.pages[key] = page
 
@@ -215,34 +667,74 @@ class App(tk.Tk):
         self._build_predict()
         self._build_live()
 
-        for key, title in pages.items():
-            item = tk.Frame(rail, bg=BG, cursor="hand2")
-            item.pack(fill="x")
-            mark = tk.Frame(item, bg=BG, width=3)
-            mark.pack(side="left", fill="y")
-            label = tk.Label(item, text=title, bg=BG, fg=MUTED, font=("Segoe UI", 10),
-                            anchor="w", padx=14, pady=8, cursor="hand2")
-            label.pack(side="left", fill="x", expand=True)
-            for w in (item, mark, label):
-                w.bind("<Button-1>", lambda _e, k=key: self._show_tab(k))
-            self._nav[key] = (item, mark, label)
+        tk.Label(
+            rail, text="WORKSPACE", bg=SIDEBAR, fg=DIM,
+            font=(self.head_family, 8, "bold"), anchor="w",
+        ).pack(fill="x", padx=16, pady=(14, 6))
 
-        foot = tk.Frame(rail, bg=BG)
-        foot.pack(side="bottom", fill="x", pady=(0, 4))
-        tk.Frame(foot, bg=LINE, height=1).pack(fill="x", padx=(3, 12), pady=(0, 8))
-        ttk.Label(foot, text="metrics", style="Mono.TLabel", justify="left").pack(anchor="w", padx=17)
+        for key, title in pages.items():
+            icon_on = make_nav_icon(key, ACCENT, 16)
+            icon_off = make_nav_icon(key, MUTED, 16)
+            self._img_refs.extend([icon_on, icon_off])
+            self._nav_icons[key] = (icon_on, icon_off)
+
+            item = tk.Frame(rail, bg=SIDEBAR, cursor="hand2")
+            item.pack(fill="x", padx=8, pady=2)
+            mark = tk.Frame(item, bg=SIDEBAR, width=3)
+            mark.pack(side="left", fill="y")
+            ico = tk.Label(item, image=icon_off, bg=SIDEBAR, padx=8, cursor="hand2")
+            ico.pack(side="left")
+            label = tk.Label(
+                item, text=title, bg=SIDEBAR, fg=MUTED,
+                font=("Segoe UI", 10), anchor="w", padx=4, pady=9, cursor="hand2",
+            )
+            label.pack(side="left", fill="x", expand=True)
+
+            for w in (item, mark, ico, label):
+                w.bind("<Button-1>", lambda _e, k=key: self._show_tab(k))
+                w.bind("<Enter>", lambda _e, k=key: self._nav_hover(k, True))
+                w.bind("<Leave>", lambda _e, k=key: self._nav_hover(k, False))
+            self._nav[key] = (item, mark, ico, label)
+
+        # Sidebar footer status box
+        foot = tk.Frame(rail, bg=SIDEBAR)
+        foot.pack(side="bottom", fill="x", padx=12, pady=12)
+        box_border = tk.Frame(foot, bg=BORDER)
+        box_border.pack(fill="x")
+        box = tk.Frame(box_border, bg=PANEL)
+        box.pack(fill="x", padx=1, pady=1)
+        tk.Label(box, text="DATA SOURCES", bg=PANEL, fg=ACCENT,
+                 font=(self.head_family, 8, "bold"), anchor="w").pack(anchor="w", padx=10, pady=(8, 3))
+        tk.Label(box, text="alerts.db (read-only)\nlive_alerts.db (live)",
+                 bg=PANEL, fg=MUTED, font=(self.mono_family, 8),
+                 justify="left", anchor="w").pack(anchor="w", padx=10, pady=(0, 8))
 
         self._show_tab("overview")
 
+    def _nav_hover(self, key: str, entering: bool) -> None:
+        if key == getattr(self, "current", None):
+            return
+        item, mark, ico, label = self._nav[key]
+        bg = PANEL_HEAD if entering else SIDEBAR
+        fg = FG if entering else MUTED
+        item.configure(bg=bg)
+        mark.configure(bg=bg)
+        ico.configure(bg=bg)
+        label.configure(bg=bg, fg=fg)
+
     def _show_tab(self, key: str) -> None:
         self.current = key
-        for name, (item, mark, label) in self._nav.items():
+        for name, (item, mark, ico, label) in self._nav.items():
             on = name == key
-            bg = PANEL_2 if on else BG
+            bg = ACCENT_BG if on else SIDEBAR
+            icon_on, icon_off = self._nav_icons[name]
             item.configure(bg=bg)
             mark.configure(bg=ACCENT if on else bg)
-            label.configure(bg=bg, fg=INK if on else MUTED,
-                            font=("Segoe UI", 10, "bold" if on else "normal"))
+            ico.configure(bg=bg, image=icon_on if on else icon_off)
+            label.configure(
+                bg=bg, fg=INK if on else MUTED,
+                font=("Segoe UI", 10, "bold" if on else "normal"),
+            )
         self.pages[key].tkraise()
         if key == "overview":
             self.load_overview()
@@ -256,38 +748,81 @@ class App(tk.Tk):
             self._refresh_live_help()
             self.load_live()
 
-    # ---------- helpers ----------
-    def _tree(self, parent, columns, widths, height=12) -> ttk.Treeview:
-        outer = tk.Frame(parent, bg=LINE)
-        outer.pack(fill="both", expand=True)
-        inner = tk.Frame(outer, bg=PANEL)
-        inner.pack(fill="both", expand=True, padx=1, pady=1)
-        tree = ttk.Treeview(inner, columns=[c for c, _ in columns], show="headings", height=height)
-        for key, title in columns:
-            tree.heading(key, text=title)
-            tree.column(key, width=widths.get(key, 120), anchor="w", stretch=True)
-        scroll = ttk.Scrollbar(inner, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=scroll.set)
-        tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
-        for name, color in SEV_COLOR.items():
-            tree.tag_configure(name, foreground=color)
-        tree.tag_configure("odd", background=PANEL)
-        tree.tag_configure("even", background=PANEL_2)
-        return tree
+    # ---------- detail inspector builder ----------
+    def _build_inspector(self, parent, title: str, fields: list[tuple[str, str]],
+                         action_builder=None, compact: bool = False) -> dict:
+        """Create a SolarWinds SEM-style right-hand Detail Inspector card."""
+        outer, body = self._panel(parent, title=title)
+        outer.configure(width=300)
+        outer.pack_propagate(False)
 
-    def _card(self, parent, label: str) -> tk.Frame:
-        outer = tk.Frame(parent, bg=LINE)
-        inner = tk.Frame(outer, bg=PANEL)
-        inner.pack(fill="both", expand=True, padx=1, pady=1)
-        ttk.Label(inner, text=label, style="CardMuted.TLabel").pack(anchor="w", padx=13, pady=(10, 0))
-        value = ttk.Label(inner, text="—", style="Value.TLabel")
-        value.pack(anchor="w", padx=13)
-        note = ttk.Label(inner, text="", style="CardMuted.TLabel")
-        note.pack(anchor="w", padx=13, pady=(0, 11))
-        outer.value = value  # type: ignore[attr-defined]
-        outer.note = note  # type: ignore[attr-defined]
-        return outer
+        pad = tk.Frame(body, bg=PANEL)
+        pad.pack(fill="both", expand=True, padx=12, pady=7 if compact else 10)
+
+        badge_row = tk.Frame(pad, bg=PANEL)
+        badge_row.pack(fill="x", pady=(0, 6 if compact else 8))
+        badge = tk.Label(
+            badge_row, text="SELECT A ROW", bg=PANEL_HEAD, fg=MUTED,
+            font=(self.head_family, 8, "bold"), padx=9, pady=3,
+        )
+        badge.pack(side="left")
+        score_txt = tk.Label(
+            badge_row, text="", bg=PANEL, fg=INK,
+            font=(self.mono_family, 10, "bold"),
+        )
+        score_txt.pack(side="right")
+
+        # Visual threat score bar
+        meter_bg = tk.Frame(pad, bg=PANEL_HEAD, height=6)
+        meter_bg.pack(fill="x", pady=(0, 7 if compact else 10))
+        meter_bg.pack_propagate(False)
+        meter_fill = tk.Frame(meter_bg, bg=ACCENT, height=6, width=0)
+        meter_fill.place(x=0, y=0, relheight=1.0, relwidth=0.0)
+
+        tk.Frame(pad, bg=BORDER, height=1).pack(fill="x", pady=(0, 6 if compact else 8))
+
+        # The action bar is packed to the bottom first, so it stays visible
+        # when the window is short and the field list grows.
+        if action_builder is not None:
+            action_host = tk.Frame(pad, bg=PANEL)
+            action_host.pack(side="bottom", fill="x")
+            tk.Frame(action_host, bg=BORDER, height=1).pack(fill="x", pady=(6, 7))
+            action_builder(action_host)
+
+        labels: dict[str, tk.Label] = {}
+        grid = tk.Frame(pad, bg=PANEL)
+        grid.pack(fill="both", expand=True)
+        for key, label in fields:
+            row = tk.Frame(grid, bg=PANEL)
+            row.pack(fill="x", pady=2 if compact else 3)
+            tk.Label(row, text=label.upper(), bg=PANEL, fg=DIM,
+                     font=(self.head_family, 7, "bold"), anchor="w").pack(anchor="w")
+            val = tk.Label(row, text="—", bg=PANEL, fg=FG,
+                           font=(self.mono_family, 8),
+                           anchor="w", justify="left", wraplength=260)
+            val.pack(anchor="w")
+            labels[key] = val
+
+        return {
+            "outer": outer,
+            "badge": badge,
+            "score_txt": score_txt,
+            "meter": meter_fill,
+            "fields": labels,
+        }
+
+    def _update_inspector(self, insp: dict, badge_text: str, sev_key: str,
+                          score_val: float | None, score_label: str,
+                          values: dict[str, str]) -> None:
+        fg = SEV_COLOR.get(sev_key, MUTED)
+        bg = SEV_BADGE_BG.get(sev_key, PANEL_HEAD)
+        insp["badge"].configure(text=badge_text.upper(), fg=fg, bg=bg)
+        insp["score_txt"].configure(text=score_label, fg=fg if score_val is not None else MUTED)
+        frac = min(max(float(score_val or 0.0), 0.0), 1.0)
+        insp["meter"].configure(bg=fg)
+        insp["meter"].place(x=0, y=0, relheight=1.0, relwidth=frac)
+        for k, lbl in insp["fields"].items():
+            lbl.configure(text=values.get(k, "—"))
 
     # ---------- overview ----------
     def _build_overview(self) -> None:
@@ -295,64 +830,220 @@ class App(tk.Tk):
 
         cards = ttk.Frame(root)
         cards.pack(fill="x")
-        self.card_alerts = self._card(cards, "IDS alerts")
-        self.card_attacks = self._card(cards, "Attack predictions")
-        self.card_malware = self._card(cards, "Malware samples")
-        self.card_incidents = self._card(cards, "Correlated incidents")
+        self.card_alerts = self._kpi_card(cards, "IDS alerts", "alerts", ACCENT_DARK, ACCENT)
+        self.card_attacks = self._kpi_card(cards, "Attack detections", "attacks", "#dc2626", CRIMSON)
+        self.card_malware = self._kpi_card(cards, "Malware samples", "malware", "#7c3aed", VIOLET)
+        self.card_incidents = self._kpi_card(cards, "Correlated incidents", "incidents", "#059669", EMERALD)
         for i, card in enumerate(
             (self.card_alerts, self.card_attacks, self.card_malware, self.card_incidents)
         ):
             card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
             cards.columnconfigure(i, weight=1)
 
-        middle = ttk.Frame(root)
-        middle.pack(fill="x", pady=(14, 0))
-        self.sev_canvas = self._chart_box(middle, "Severity", 0)
-        self.stage_canvas = self._chart_box(middle, "Kill-chain stage", 1)
+        # Charts row (Suricata + Stealthwatch inspired)
+        charts = ttk.Frame(root)
+        charts.pack(fill="x", pady=(12, 0))
+        charts.columnconfigure(0, weight=18)
+        charts.columnconfigure(1, weight=11)
+        charts.columnconfigure(2, weight=12)
 
-        ttk.Label(root, text="LATEST ALERTS", style="H2.TLabel").pack(anchor="w", pady=(16, 6))
+        self.timeline_canvas, self.timeline_panel = self._chart_panel(
+            charts, "Alerts over time", 0, (0, 10), height=170
+        )
+        self.timeline_data: list[tuple[str, int]] = []
+        self.timeline_canvas.bind("<Configure>", lambda _e: self._schedule_chart("timeline", self._draw_timeline))
+
+        self.donut_canvas, self.donut_panel = self._chart_panel(
+            charts, "Severity distribution", 1, (0, 10), height=170
+        )
+        self.donut_data: list[dict] = []
+        self.donut_canvas.bind("<Configure>", lambda _e: self._schedule_chart("donut", self._draw_donut))
+
+        self.stage_canvas, self.stage_panel = self._chart_panel(
+            charts, "Kill-chain stages", 2, (0, 0), height=170
+        )
+        self.stage_data: list[dict] = []
+        self.stage_canvas.bind("<Configure>", lambda _e: self._schedule_chart("stage", self._draw_stage_bars))
+
+        self._chart_jobs: dict[str, str] = {}
+
+        # Latest alerts table
+        table_wrap = ttk.Frame(root)
+        table_wrap.pack(fill="both", expand=True, pady=(12, 0))
         columns = [
             ("id", "ID"), ("ts", "Time"), ("src", "Source"), ("dst", "Target"),
-            ("service", "Service"), ("stage", "Stage"), ("severity", "Severity"), ("score", "Score"),
+            ("protocol", "Proto"), ("service", "Service"), ("stage", "Stage"),
+            ("severity", "Severity"), ("score", "Score"),
         ]
-        self.overview_tree = self._tree(
-            root, columns, {"id": 50, "ts": 150, "src": 110, "dst": 110,
-                            "service": 100, "stage": 150, "severity": 90, "score": 70},
+        self.overview_tree, ov_panel = self._tree(
+            table_wrap, columns,
+            {"id": 50, "ts": 145, "src": 105, "dst": 105, "protocol": 55,
+             "service": 90, "stage": 140, "severity": 80, "score": 65},
             height=7,
+            title="Latest alerts (output/alerts.db)",
         )
         self.overview_tree.column("score", anchor="e")
+        ov_panel.pack(fill="both", expand=True)
 
-    def _chart_box(self, parent, title: str, column: int) -> tk.Canvas:
-        box = tk.Frame(parent, bg=BG)
-        box.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 22, 0))
-        parent.columnconfigure(column, weight=1)
-        ttk.Label(box, text=title, style="H2.TLabel").pack(anchor="w", pady=(0, 7))
-        canvas = tk.Canvas(box, bg=BG, highlightthickness=0, height=118)
-        canvas.pack(fill="x", expand=True)
-        canvas.data = []  # type: ignore[attr-defined]
-        canvas.bind("<Configure>", lambda _e, c=canvas: self._draw_bars(c))
-        return canvas
+    def _chart_panel(self, parent, title: str, col: int, padx: tuple[int, int], height: int) -> tuple[tk.Canvas, tk.Frame]:
+        outer, body = self._panel(parent, title=title)
+        outer.grid(row=0, column=col, sticky="nsew", padx=padx)
+        canvas = tk.Canvas(body, bg=PANEL, highlightthickness=0, bd=0, height=height)
+        canvas.pack(fill="both", expand=True)
+        canvas._photo = None  # type: ignore[attr-defined]
+        return canvas, outer
 
-    def _draw_bars(self, canvas: tk.Canvas) -> None:
-        canvas.delete("all")
-        data = getattr(canvas, "data", [])
-        width = canvas.winfo_width() or 420
-        row_h = 26
-        label_w = 120
-        count_w = 62
-        top = max((d["count"] for d in data), default=0) or 1
-        for i, item in enumerate(data):
-            y = 6 + i * row_h
-            canvas.create_text(0, y + 8, text=item["label"], anchor="w", fill=INK, font=(self.mono_family, 9))
-            track_x = label_w
-            track_w = max(width - label_w - count_w - 8, 40)
-            canvas.create_rectangle(track_x, y + 4, track_x + track_w, y + 13,
-                                    fill=PANEL_2, outline="")
-            fill_w = max(track_w * item["count"] / top, 2)
-            color = SEV_COLOR.get(item["label"].lower(), ACCENT)
-            canvas.create_rectangle(track_x, y + 3, track_x + fill_w, y + 13, fill=color, outline="")
-            canvas.create_text(width, y + 8, text=f"{item['count']:,}", anchor="e",
-                               fill=MUTED, font=(self.mono_family, 9))
+    def _schedule_chart(self, key: str, fn) -> None:
+        old = self._chart_jobs.pop(key, None)
+        if old is not None:
+            try:
+                self.after_cancel(old)
+            except Exception:
+                pass
+        self._chart_jobs[key] = self.after(30, fn)
+
+    def _draw_timeline(self) -> None:
+        c = self.timeline_canvas
+        w = max(c.winfo_width(), 320)
+        h = max(c.winfo_height(), 150)
+        s = 2
+        W, H = w * s, h * s
+        im = Image.new("RGBA", (W, H), _mix_rgba(PANEL, 255))
+        d = ImageDraw.Draw(im)
+
+        pad_l, pad_r, pad_t, pad_b = 34, 14, 24, 22
+        gw = max(w - pad_l - pad_r, 40)
+        gh = max(h - pad_t - pad_b, 40)
+
+        for i in range(4):
+            gy = int((pad_t + gh * i / 3) * s)
+            d.line([(pad_l * s, gy), ((pad_l + gw) * s, gy)], fill=_mix_rgba(BORDER, 190), width=2)
+
+        pts_raw = self.timeline_data
+        peak_text = ""
+        first_t = ""
+        last_t = ""
+        vmax = 0
+        if pts_raw:
+            vals = [v for _, v in pts_raw]
+            vmax = max(vals) or 1
+            n = len(vals)
+            coords = []
+            for idx, v in enumerate(vals):
+                px = (pad_l + gw * idx / max(n - 1, 1)) * s
+                py = (pad_t + gh - gh * 0.90 * v / vmax) * s
+                coords.append((px, py))
+
+            poly = [(pad_l * s, (pad_t + gh) * s)] + coords + [((pad_l + gw) * s, (pad_t + gh) * s)]
+            d.polygon(poly, fill=_mix_rgba(ACCENT, 48))
+
+            if len(coords) >= 2:
+                d.line(coords, fill=_mix_rgba(ACCENT, 255), width=4, joint="curve")
+
+            peak_i = vals.index(vmax)
+            px, py = coords[peak_i]
+            d.ellipse([px - 7, py - 7, px + 7, py + 7], fill=_mix_rgba(EMERALD_SOFT, 255),
+                      outline=_mix_rgba(PANEL, 255), width=2)
+            first_t = pts_raw[0][0].replace("T", " ") + ":00"
+            last_t = pts_raw[-1][0].replace("T", " ") + ":00"
+            peak_t = pts_raw[peak_i][0].replace("T", " ") + ":00"
+            peak_text = f"Peak {vmax}/hr @ {peak_t}"
+
+        photo = ImageTk.PhotoImage(im.resize((w, h), Image.Resampling.LANCZOS))
+        c.delete("all")
+        c.create_image(0, 0, anchor="nw", image=photo)
+        c._photo = photo  # type: ignore[attr-defined]
+        if pts_raw:
+            c.create_text(pad_l - 6, pad_t + 2, text=str(vmax), anchor="e", fill=DIM, font=(self.mono_family, 7))
+            c.create_text(pad_l - 6, pad_t + gh, text="0", anchor="e", fill=DIM, font=(self.mono_family, 7))
+            c.create_text(w - pad_r, 8, text=peak_text, anchor="ne", fill=EMERALD_SOFT, font=(self.mono_family, 8, "bold"))
+            c.create_text(pad_l, h - 6, text=first_t, anchor="sw", fill=DIM, font=(self.mono_family, 7))
+            c.create_text(w - pad_r, h - 6, text=last_t, anchor="se", fill=DIM, font=(self.mono_family, 7))
+
+    def _draw_donut(self) -> None:
+        c = self.donut_canvas
+        w = max(c.winfo_width(), 220)
+        h = max(c.winfo_height(), 150)
+        s = 2
+        W, H = w * s, h * s
+        im = Image.new("RGBA", (W, H), _mix_rgba(PANEL, 255))
+        d = ImageDraw.Draw(im)
+
+        items = self.donut_data
+        total = sum(x["count"] for x in items)
+        denom = total or 1
+        diameter = min(int(H * 0.74), int(W * 0.46))
+        cx = int(W * 0.28)
+        cy = H // 2
+        r = diameter // 2
+        box = [cx - r, cy - r, cx + r, cy + r]
+
+        start = -90.0
+        for item in items:
+            frac = item["count"] / denom
+            sweep = max(frac * 360.0, 2.0 if item["count"] else 0.0)
+            col = _mix_rgba(SEV_COLOR.get(item["label"].lower(), ACCENT), 255)
+            d.pieslice(box, start=start, end=start + sweep, fill=col,
+                       outline=_mix_rgba(PANEL, 255), width=4)
+            start += sweep
+
+        ir = int(r * 0.60)
+        d.ellipse([cx - ir, cy - ir, cx + ir, cy + ir], fill=_mix_rgba(PANEL, 255))
+
+        photo = ImageTk.PhotoImage(im.resize((w, h), Image.Resampling.LANCZOS))
+        c.delete("all")
+        c.create_image(0, 0, anchor="nw", image=photo)
+        c._photo = photo  # type: ignore[attr-defined]
+
+        cx1, cy1 = cx / s, cy / s
+        c.create_text(cx1, cy1 - 6, text=f"{total:,}", fill=INK, font=(self.head_family, 11, "bold"))
+        c.create_text(cx1, cy1 + 9, text="ALERTS", fill=DIM, font=(self.head_family, 7, "bold"))
+
+        leg_x = int(w * 0.56)
+        row_h = 22
+        top_y = max((h - len(items) * row_h) // 2 + 9, 14)
+        for i, item in enumerate(items):
+            y = top_y + i * row_h
+            col = SEV_COLOR.get(item["label"].lower(), ACCENT)
+            c.create_rectangle(leg_x, y - 4, leg_x + 8, y + 4, fill=col, outline="")
+            c.create_text(leg_x + 14, y, text=str(item["label"]), anchor="w", fill=FG, font=("Segoe UI", 8))
+            c.create_text(w - 14, y, text=f"{item['count']:,}", anchor="e", fill=MUTED, font=(self.mono_family, 8))
+
+    def _draw_stage_bars(self) -> None:
+        c = self.stage_canvas
+        w = max(c.winfo_width(), 220)
+        h = max(c.winfo_height(), 150)
+        s = 2
+        W, H = w * s, h * s
+        im = Image.new("RGBA", (W, H), _mix_rgba(PANEL, 255))
+        d = ImageDraw.Draw(im)
+
+        items = self.stage_data[:5]
+        top = max((x["count"] for x in items), default=0) or 1
+        pad_x = 12
+        bar_w = max(w - pad_x * 2, 40)
+        n = max(len(items), 1)
+        row_step = (h - 20) / n
+
+        for i, item in enumerate(items):
+            y_bar = int((12 + i * row_step + 15) * s)
+            y_bar2 = y_bar + 12
+            d.rounded_rectangle([pad_x * s, y_bar, (pad_x + bar_w) * s, y_bar2], radius=6,
+                                fill=_mix_rgba(PANEL_HEAD, 255))
+            fw = max(int(bar_w * s * item["count"] / top), 10)
+            col = STAGE_COLORS[i % len(STAGE_COLORS)]
+            d.rounded_rectangle([pad_x * s, y_bar, pad_x * s + fw, y_bar2], radius=6,
+                                fill=_mix_rgba(col, 255))
+
+        photo = ImageTk.PhotoImage(im.resize((w, h), Image.Resampling.LANCZOS))
+        c.delete("all")
+        c.create_image(0, 0, anchor="nw", image=photo)
+        c._photo = photo  # type: ignore[attr-defined]
+
+        for i, item in enumerate(items):
+            y_txt = 12 + i * row_step + 6
+            c.create_text(pad_x, y_txt, text=str(item["label"]), anchor="w", fill=FG, font=("Segoe UI", 8))
+            c.create_text(w - pad_x, y_txt, text=f"{item['count']:,}", anchor="e", fill=MUTED, font=(self.mono_family, 8))
 
     def load_overview(self) -> None:
         if not DB_PATH.exists():
@@ -364,88 +1055,137 @@ class App(tk.Tk):
         window = query("SELECT MIN(ts) AS a, MAX(ts) AS b FROM ids_alerts")[0]
 
         self.card_alerts.value.config(text=f"{alerts:,}")
-        self.card_alerts.note.config(text=f"{window['a']} to {window['b']}")
+        self.card_alerts.note.config(text=f"{str(window['a'])[:10]} to {str(window['b'])[:10]}")
         self.card_attacks.value.config(text=f"{attacks:,}")
         self.card_attacks.note.config(
             text=f"{(100 * attacks / alerts) if alerts else 0:.1f}% of alerts"
         )
         self.card_malware.value.config(text=f"{malware:,}")
-        self.card_malware.note.config(text="TUANDROMD classifier")
+        self.card_malware.note.config(text="TUANDROMD RF classifier")
         self.card_incidents.value.config(text=f"{incidents:,}")
-        self.card_incidents.note.config(text="alert + malware pairing")
+        self.card_incidents.note.config(text="Alert + malware pairing")
 
-        self.sev_canvas.data = [
+        # Aggregate timeline into ~48 buckets so curve looks smooth and clean
+        raw_hours = query(
+            "SELECT substr(ts, 1, 13) AS hr, COUNT(*) AS c "
+            "FROM ids_alerts GROUP BY hr ORDER BY hr"
+        )
+        if len(raw_hours) > 64:
+            step = max(len(raw_hours) // 48, 1)
+            self.timeline_data = [
+                (raw_hours[i]["hr"], sum(r["c"] for r in raw_hours[i:i + step]) // len(raw_hours[i:i + step]))
+                for i in range(0, len(raw_hours), step)
+            ]
+        else:
+            self.timeline_data = [(r["hr"], r["c"]) for r in raw_hours]
+
+        self.donut_data = [
             {"label": r["label"], "count": r["count"]}
             for r in query(
                 "SELECT severity AS label, COUNT(*) AS count FROM ids_alerts "
                 "GROUP BY severity ORDER BY count DESC"
             )
         ]
-        self.stage_canvas.data = [
+        self.stage_data = [
             {"label": r["label"], "count": r["count"]}
             for r in query(
                 "SELECT stage AS label, COUNT(*) AS count FROM ids_alerts "
                 "GROUP BY stage ORDER BY count DESC"
             )
         ]
-        self._draw_bars(self.sev_canvas)
-        self._draw_bars(self.stage_canvas)
+
+        self._draw_timeline()
+        self._draw_donut()
+        self._draw_stage_bars()
 
         self.overview_tree.delete(*self.overview_tree.get_children())
-        for r in query("SELECT * FROM ids_alerts ORDER BY id DESC LIMIT 8"):
+        for idx, r in enumerate(query("SELECT * FROM ids_alerts ORDER BY id DESC LIMIT 8")):
             self.overview_tree.insert(
                 "", "end",
-                values=(r["id"], r["ts"], r["src"], r["dst"], r["service"],
-                        r["stage"], r["severity"], r["score"]),
-                tags=(r["severity"],),
+                values=(r["id"], r["ts"], r["src"], r["dst"], r["protocol"],
+                        r["service"], r["stage"], r["severity"], r["score"]),
+                tags=(r["severity"], "even" if idx % 2 else "odd"),
             )
 
     # ---------- alerts ----------
     def _build_alerts(self) -> None:
         root = self.tab_alerts
-        bar = ttk.Frame(root)
-        bar.pack(fill="x")
 
-        ttk.Label(bar, text="Severity").pack(side="left", padx=(0, 6))
-        self.f_severity = ttk.Combobox(bar, width=12, state="readonly", values=["Any"])
+        f_outer, f_body = self._panel(root, title="Alert log filter")
+        f_outer.pack(fill="x", pady=(0, 10))
+        bar = tk.Frame(f_body, bg=PANEL)
+        bar.pack(fill="x", padx=12, pady=9)
+
+        tk.Label(bar, text="Severity", bg=PANEL, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
+        self.f_severity = ttk.Combobox(bar, width=10, state="readonly", values=["Any"])
         self.f_severity.set("Any")
         self.f_severity.pack(side="left", padx=(0, 12))
 
-        ttk.Label(bar, text="Stage").pack(side="left", padx=(0, 6))
-        self.f_stage = ttk.Combobox(bar, width=20, state="readonly", values=["Any"])
+        tk.Label(bar, text="Stage", bg=PANEL, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
+        self.f_stage = ttk.Combobox(bar, width=16, state="readonly", values=["Any"])
         self.f_stage.set("Any")
         self.f_stage.pack(side="left", padx=(0, 12))
 
-        ttk.Label(bar, text="Search host or service").pack(side="left", padx=(0, 6))
-        self.f_search = ttk.Entry(bar, width=24)
-        self.f_search.pack(side="left", padx=(0, 12))
+        tk.Label(bar, text="Search", bg=PANEL, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
+        self.f_search = ttk.Entry(bar, width=22)
+        self.f_search.pack(side="left", padx=(0, 10))
         self.f_search.bind("<Return>", lambda _e: self.load_alerts(1))
 
         ttk.Button(bar, text="Apply", style="Accent.TButton",
                    command=lambda: self.load_alerts(1)).pack(side="left", padx=(0, 6))
         ttk.Button(bar, text="Reset", command=self.reset_filters).pack(side="left")
 
-        self.alerts_count = ttk.Label(root, text="", style="Muted.TLabel")
-        self.alerts_count.pack(anchor="w", pady=(10, 6))
+        split = tk.Frame(root, bg=BG)
+        split.pack(fill="both", expand=True)
+
+        # Pack the fixed-width inspector first so wide tables never squeeze it.
+        self.alert_inspector = self._build_inspector(
+            split,
+            "Alert detail",
+            [
+                ("id_ts", "Alert ID / Timestamp"),
+                ("src", "Source IP"),
+                ("dst", "Destination IP"),
+                ("proto_srv", "Protocol / Service"),
+                ("flag", "TCP Flag"),
+                ("stage", "Kill-Chain Stage"),
+                ("prediction", "Model Verdict"),
+            ],
+        )
+        self.alert_inspector["outer"].pack(side="right", fill="y", padx=(12, 0))
+
+        left = tk.Frame(split, bg=BG)
+        left.pack(side="left", fill="both", expand=True)
+
+        def build_alerts_count(head: tk.Frame) -> None:
+            self.alerts_count = tk.Label(
+                head, text="", bg=PANEL_HEAD, fg=ACCENT,
+                font=(self.mono_family, 8, "bold"), padx=11,
+            )
+            self.alerts_count.pack(side="right", fill="y")
 
         columns = [
             ("id", "ID"), ("ts", "Time"), ("src", "Source"), ("dst", "Target"),
             ("protocol", "Proto"), ("service", "Service"), ("flag", "Flag"),
             ("stage", "Stage"), ("severity", "Severity"), ("score", "Score"),
         ]
-        self.alerts_tree = self._tree(
-            root, columns,
-            {"id": 55, "ts": 145, "src": 110, "dst": 110, "protocol": 65,
-             "service": 90, "flag": 60, "stage": 140, "severity": 85, "score": 65},
-            height=18,
+        self.alerts_tree, tree_panel = self._tree(
+            left, columns,
+            {"id": 44, "ts": 126, "src": 82, "dst": 82, "protocol": 44,
+             "service": 66, "flag": 44, "stage": 108, "severity": 66, "score": 50},
+            height=16,
+            title="IDS alert stream",
+            right_widget_fn=build_alerts_count,
         )
         self.alerts_tree.column("score", anchor="e")
+        self.alerts_tree.bind("<<TreeviewSelect>>", self._on_alert_select)
+        tree_panel.pack(fill="both", expand=True)
 
-        pager = ttk.Frame(root)
+        pager = tk.Frame(left, bg=BG)
         pager.pack(fill="x", pady=(8, 0))
         self.btn_prev = ttk.Button(pager, text="Previous", command=lambda: self.load_alerts(self.page - 1))
         self.btn_prev.pack(side="left")
-        self.page_label = ttk.Label(pager, text="", style="Muted.TLabel")
+        self.page_label = tk.Label(pager, text="", bg=BG, fg=MUTED, font=(self.mono_family, 9))
         self.page_label.pack(side="left", padx=12)
         self.btn_next = ttk.Button(pager, text="Next", command=lambda: self.load_alerts(self.page + 1))
         self.btn_next.pack(side="left")
@@ -495,46 +1235,116 @@ class App(tk.Tk):
             tuple(args) + (PER_PAGE, (page - 1) * PER_PAGE),
         )
         self.alerts_tree.delete(*self.alerts_tree.get_children())
-        for r in rows:
-            self.alerts_tree.insert(
+        self._alert_rows = {}
+        first_iid = None
+        for idx, r in enumerate(rows):
+            iid = self.alerts_tree.insert(
                 "", "end",
                 values=(r["id"], r["ts"], r["src"], r["dst"], r["protocol"], r["service"],
                         r["flag"], r["stage"], r["severity"], r["score"]),
-                tags=(r["severity"],),
+                tags=(r["severity"], "even" if idx % 2 else "odd"),
             )
+            self._alert_rows[iid] = dict(r)
+            if first_iid is None:
+                first_iid = iid
+        if first_iid is not None:
+            self.alerts_tree.selection_set(first_iid)
+            self._on_alert_select()
+        else:
+            self._update_inspector(self.alert_inspector, "NO MATCH", "info", None, "", {})
+
         self.alerts_count.config(text=f"{total:,} alerts match")
-        self.page_label.config(text=f"page {page} of {self.pages_count}")
+        self.page_label.config(text=f"Page {page} of {self.pages_count}")
         self.btn_prev.state(["!disabled"] if page > 1 else ["disabled"])
         self.btn_next.state(["!disabled"] if page < pages else ["disabled"])
+
+    def _on_alert_select(self, _event=None) -> None:
+        sel = self.alerts_tree.selection()
+        if not sel:
+            return
+        r = self._alert_rows.get(sel[0])
+        if not r:
+            return
+        sev = str(r.get("severity") or "info")
+        score = float(r.get("score") or 0.0)
+        ts_clean = str(r.get("ts") or "").replace("T", " ")
+        self._update_inspector(
+            self.alert_inspector,
+            sev,
+            sev,
+            score,
+            f"SCORE {score:.3f}",
+            {
+                "id_ts": f"#{r.get('id')}  ·  {ts_clean}",
+                "src": str(r.get("src") or "—"),
+                "dst": str(r.get("dst") or "—"),
+                "proto_srv": f"{r.get('protocol')} / {r.get('service')}",
+                "flag": str(r.get("flag") or "—"),
+                "stage": str(r.get("stage") or "—"),
+                "prediction": str(r.get("prediction") or "—"),
+            },
+        )
 
     # ---------- incidents ----------
     def _build_incidents(self) -> None:
         root = self.tab_incidents
-        ttk.Label(
-            root,
-            text="One incident pairs an IDS alert with a malware verdict. "
-                 "The risk score adds the alert severity and the malware probability.",
-            style="Muted.TLabel",
-        ).pack(anchor="w", pady=(0, 8))
+
+        banner_outer, banner_body = self._panel(root)
+        banner_outer.pack(fill="x", pady=(0, 12))
+        b_row = tk.Frame(banner_body, bg=PANEL)
+        b_row.pack(fill="x", padx=12, pady=9)
+        tk.Label(
+            b_row,
+            text="Correlated incidents pair an IDS network alert with a TUANDROMD malware verdict. "
+                 "Risk score combines alert severity and malware probability.",
+            bg=PANEL, fg=MUTED, font=("Segoe UI", 9),
+        ).pack(side="left")
+        self.inc_count_lbl = tk.Label(b_row, text="", bg=PANEL, fg=EMERALD_SOFT,
+                                      font=(self.mono_family, 9, "bold"))
+        self.inc_count_lbl.pack(side="right")
+
+        split = tk.Frame(root, bg=BG)
+        split.pack(fill="both", expand=True)
+
+        self.incident_inspector = self._build_inspector(
+            split,
+            "Incident detail",
+            [
+                ("id_ts", "Incident # / Alert Time"),
+                ("endpoints", "Source -> Target"),
+                ("stage", "Kill-Chain Stage"),
+                ("sample", "Malware Sample"),
+                ("prob", "Malware Probability"),
+                ("note", "Correlation Note"),
+            ],
+        )
+        self.incident_inspector["outer"].pack(side="right", fill="y", padx=(12, 0))
+
+        left = tk.Frame(split, bg=BG)
+        left.pack(side="left", fill="both", expand=True)
+
         columns = [
             ("id", "#"), ("ts", "Alert time"), ("src", "Source"), ("dst", "Target"),
             ("stage", "Stage"), ("severity", "Severity"), ("sample", "Sample"),
             ("prob", "P(malware)"), ("risk", "Risk"),
         ]
-        self.incidents_tree = self._tree(
-            root, columns,
-            {"id": 50, "ts": 145, "src": 100, "dst": 100, "stage": 140,
-             "severity": 85, "sample": 100, "prob": 90, "risk": 60},
-            height=20,
+        self.incidents_tree, tree_panel = self._tree(
+            left, columns,
+            {"id": 40, "ts": 128, "src": 82, "dst": 82, "stage": 108,
+             "severity": 68, "sample": 78, "prob": 72, "risk": 48},
+            height=18,
+            title="Correlated incidents",
         )
         self.incidents_tree.column("prob", anchor="e")
         self.incidents_tree.column("risk", anchor="e")
+        self.incidents_tree.bind("<<TreeviewSelect>>", self._on_incident_select)
+        tree_panel.pack(fill="both", expand=True)
 
     def load_incidents(self) -> None:
         if not DB_PATH.exists():
             return
         rows = query(
-            "SELECT c.id, c.risk_score, a.ts, a.src, a.dst, a.stage, a.severity, "
+            "SELECT c.id, c.risk_score, c.note, a.ts, a.src, a.dst, a.stage, a.severity, "
             "m.sample_id, m.probability "
             "FROM correlated_incidents c "
             "LEFT JOIN ids_alerts a ON a.id = c.alert_id "
@@ -542,47 +1352,124 @@ class App(tk.Tk):
             "ORDER BY c.risk_score DESC, c.id LIMIT 1000"
         )
         self.incidents_tree.delete(*self.incidents_tree.get_children())
-        for r in rows:
-            self.incidents_tree.insert(
+        self._incident_rows = {}
+        first_iid = None
+        for idx, r in enumerate(rows):
+            iid = self.incidents_tree.insert(
                 "", "end",
                 values=(r["id"], r["ts"], r["src"], r["dst"], r["stage"],
                         r["severity"], r["sample_id"], r["probability"], r["risk_score"]),
-                tags=(r["severity"] or "info",),
+                tags=(r["severity"] or "info", "even" if idx % 2 else "odd"),
             )
+            self._incident_rows[iid] = dict(r)
+            if first_iid is None:
+                first_iid = iid
+        self.inc_count_lbl.config(text=f"{len(rows):,} incidents")
+        if first_iid is not None:
+            self.incidents_tree.selection_set(first_iid)
+            self._on_incident_select()
+        else:
+            self._update_inspector(self.incident_inspector, "NO INCIDENTS", "info", None, "", {})
+
+    def _on_incident_select(self, _event=None) -> None:
+        sel = self.incidents_tree.selection()
+        if not sel:
+            return
+        r = self._incident_rows.get(sel[0])
+        if not r:
+            return
+        sev = str(r.get("severity") or "info")
+        risk = float(r.get("risk_score") or 0.0)
+        # Normalize risk_score (typically 0..3) onto the meter bar
+        norm = min(risk / 3.0, 1.0)
+        ts_clean = str(r.get("ts") or "").replace("T", " ")
+        self._update_inspector(
+            self.incident_inspector,
+            sev,
+            sev,
+            norm,
+            f"RISK {risk:.2f}",
+            {
+                "id_ts": f"#{r.get('id')}  ·  {ts_clean}",
+                "endpoints": f"{r.get('src')} -> {r.get('dst')}",
+                "stage": str(r.get("stage") or "—"),
+                "sample": str(r.get("sample_id") or "—"),
+                "prob": f"{float(r.get('probability') or 0.0):.4f}",
+                "note": str(r.get("note") or "—"),
+            },
+        )
 
     # ---------- predict ----------
     def _build_predict(self) -> None:
         root = self.tab_predict
-        ttk.Label(
-            root,
-            text="Score a CSV of NSL-KDD rows with the trained binary model.\n"
-                 "The file needs the 41 feature columns. Extra columns such as label are ignored.",
-            style="Muted.TLabel",
-            justify="left",
-        ).pack(anchor="w", pady=(0, 10))
 
-        bar = ttk.Frame(root)
-        bar.pack(fill="x")
+        top_outer, top_body = self._panel(root, title="Batch CSV inference")
+        top_outer.pack(fill="x", pady=(0, 12))
+        bar = tk.Frame(top_body, bg=PANEL)
+        bar.pack(fill="x", padx=12, pady=10)
+
         self.predict_button = ttk.Button(
             bar, text="Choose CSV and predict…", style="Accent.TButton", command=self.run_predict
         )
         self.predict_button.pack(side="left")
-        self.predict_status = ttk.Label(bar, text="No file yet.", style="Muted.TLabel")
-        self.predict_status.pack(side="left", padx=12)
+        self.predict_status = tk.Label(bar, text="No file selected. Needs 41 NSL-KDD feature columns.",
+                                       bg=PANEL, fg=MUTED, font=("Segoe UI", 9))
+        self.predict_status.pack(side="left", padx=14)
 
         self.summary = ttk.Frame(root)
-        self.summary.pack(fill="x", pady=(12, 8))
+        self.summary.pack(fill="x", pady=(0, 12))
+        self._render_predict_summary(0, 0, 0, 0.0, empty=True)
+
+        split = tk.Frame(root, bg=BG)
+        split.pack(fill="both", expand=True)
+
+        self.predict_inspector = self._build_inspector(
+            split,
+            "Row detail",
+            [
+                ("row", "CSV Row"),
+                ("prediction", "Prediction"),
+                ("protocol", "Protocol"),
+                ("service", "Service"),
+                ("flag", "TCP Flag"),
+                ("bytes", "Bytes (Src / Dst)"),
+            ],
+        )
+        self.predict_inspector["outer"].pack(side="right", fill="y", padx=(12, 0))
+
+        left = tk.Frame(split, bg=BG)
+        left.pack(side="left", fill="both", expand=True)
 
         columns = [("row", "Row"), ("prediction", "Prediction"), ("score", "Score"),
                    ("severity", "Severity"), ("protocol_type", "Protocol"),
                    ("service", "Service"), ("flag", "Flag")]
-        self.predict_tree = self._tree(
-            root, columns,
-            {"row": 60, "prediction": 110, "score": 80, "severity": 100,
-             "protocol_type": 90, "service": 120, "flag": 80},
-            height=16,
+        self.predict_tree, tree_panel = self._tree(
+            left, columns,
+            {"row": 50, "prediction": 90, "score": 72, "severity": 84,
+             "protocol_type": 78, "service": 100, "flag": 68},
+            height=13,
+            title="Scored CSV preview (first 100 rows)",
         )
         self.predict_tree.column("score", anchor="e")
+        self.predict_tree.bind("<<TreeviewSelect>>", self._on_predict_select)
+        tree_panel.pack(fill="both", expand=True)
+
+    def _render_predict_summary(self, total: int, attacks: int, high: int,
+                                mean_score: float, empty: bool = False) -> None:
+        for child in self.summary.winfo_children():
+            child.destroy()
+        items = (
+            ("Rows scored", "—" if empty else f"{total:,}", "rows", ACCENT_DARK, ACCENT, "input CSV"),
+            ("Predicted attack", "—" if empty else f"{attacks:,}", "attacks", "#dc2626", CRIMSON, "binary RF model"),
+            ("High or critical", "—" if empty else f"{high:,}", "alerts", "#d97706", AMBER, "score >= 0.70"),
+            ("Mean attack score", "—" if empty else f"{mean_score:.4f}", "normal", "#059669", EMERALD, "0.00 to 1.00"),
+        )
+        for i, (label, text, icon_kind, badge_bg, accent_hex, note) in enumerate(items):
+            card = self._kpi_card(self.summary, label, icon_kind, badge_bg, accent_hex)
+            card.value.config(text=text)
+            card.note.config(text=note)
+            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
+            self.summary.columnconfigure(i, weight=1)
 
     def _get_model(self):
         if self._model is None:
@@ -602,7 +1489,7 @@ class App(tk.Tk):
             messagebox.showerror("No model", "output/ids_binary.joblib was not found.")
             return
 
-        self.predict_status.config(text="Scoring…")
+        self.predict_status.config(text="Scoring…", fg=ACCENT)
         self.update_idletasks()
 
         try:
@@ -610,13 +1497,13 @@ class App(tk.Tk):
 
             df = pd.read_csv(path)
         except Exception as exc:
-            self.predict_status.config(text="Cannot read the file.")
+            self.predict_status.config(text="Cannot read the file.", fg=CRIMSON)
             messagebox.showerror("Cannot read the CSV", str(exc))
             return
 
         missing = [c for c in FEATURES if c not in df.columns]
         if missing:
-            self.predict_status.config(text="Columns missing.")
+            self.predict_status.config(text="Columns missing.", fg=CRIMSON)
             messagebox.showerror(
                 "Columns missing",
                 "The CSV needs these columns:\n" + ", ".join(missing[:10]),
@@ -635,43 +1522,86 @@ class App(tk.Tk):
             idx = classes.index("attack") if "attack" in classes else -1
             scores = [float(s) for s in proba[:, idx]]
         except Exception as exc:
-            self.predict_status.config(text="Scoring failed.")
+            self.predict_status.config(text="Scoring failed.", fg=CRIMSON)
             messagebox.showerror("Scoring failed", str(exc))
             return
 
         severities = [severity_for(s) for s in scores]
         self.predict_tree.delete(*self.predict_tree.get_children())
+        self._predict_rows = {}
+        first_iid = None
         for i in range(min(len(df), PREVIEW_ROWS)):
-            self.predict_tree.insert(
+            p = str(pred[i])
+            sev = severities[i]
+            tag = "normal" if p == "normal" else sev
+            proto = str(df["protocol_type"].iat[i]) if "protocol_type" in df and not pd.isna(df["protocol_type"].iat[i]) else ""
+            srv = str(df["service"].iat[i]) if "service" in df and not pd.isna(df["service"].iat[i]) else ""
+            flg = str(df["flag"].iat[i]) if "flag" in df and not pd.isna(df["flag"].iat[i]) else ""
+            sbytes = str(int(df["src_bytes"].iat[i])) if "src_bytes" in df and not pd.isna(df["src_bytes"].iat[i]) else "—"
+            dbytes = str(int(df["dst_bytes"].iat[i])) if "dst_bytes" in df and not pd.isna(df["dst_bytes"].iat[i]) else "—"
+            iid = self.predict_tree.insert(
                 "", "end",
-                values=(i + 1, pred[i], round(scores[i], 4), severities[i],
-                        df["protocol_type"].iat[i] if "protocol_type" in df else "",
-                        df["service"].iat[i] if "service" in df else "",
-                        df["flag"].iat[i] if "flag" in df else ""),
-                tags=(severities[i],),
+                values=(i + 1, p, f"{scores[i]:.4f}", sev, proto, srv, flg),
+                tags=(tag, "even" if i % 2 else "odd"),
             )
+            self._predict_rows[iid] = {
+                "row": i + 1, "prediction": p, "score": scores[i], "severity": sev,
+                "protocol": proto, "service": srv, "flag": flg,
+                "bytes": f"{sbytes} / {dbytes}",
+            }
+            if first_iid is None:
+                first_iid = iid
+
+        if first_iid is not None:
+            self.predict_tree.selection_set(first_iid)
+            self._on_predict_select()
 
         attacks = sum(1 for p in pred if p == "attack")
         high = sum(1 for s in severities if s in ("high", "critical"))
         mean_score = sum(scores) / len(scores) if scores else 0.0
-        self.predict_status.config(text=f"Scored {len(df):,} rows from {Path(path).name}")
+        self.predict_status.config(
+            text=f"Scored {len(df):,} rows from {Path(path).name}", fg=EMERALD_SOFT
+        )
+        self._render_predict_summary(len(df), attacks, high, mean_score, empty=False)
 
-        for child in self.summary.winfo_children():
-            child.destroy()
-        for i, (label, text) in enumerate(
-            (
-                ("Rows scored", f"{len(df):,}"),
-                ("Predicted attack", f"{attacks:,}"),
-                ("High or critical", f"{high:,}"),
-                ("Mean attack score", f"{mean_score:.4f}"),
-            )
-        ):
-            card = self._card(self.summary, label)
-            card.value.config(text=text, font=(self.head_family, 16, "bold"))
-            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
-            self.summary.columnconfigure(i, weight=1)
+    def _on_predict_select(self, _event=None) -> None:
+        sel = self.predict_tree.selection()
+        if not sel:
+            return
+        r = self._predict_rows.get(sel[0])
+        if not r:
+            return
+        pred = r["prediction"]
+        sev = "normal" if pred == "normal" else r["severity"]
+        score = float(r["score"])
+        self._update_inspector(
+            self.predict_inspector,
+            f"{pred} ({r['severity']})",
+            sev,
+            score,
+            f"SCORE {score:.4f}",
+            {
+                "row": f"Row #{r['row']}",
+                "prediction": pred,
+                "protocol": r["protocol"] or "—",
+                "service": r["service"] or "—",
+                "flag": r["flag"] or "—",
+                "bytes": r["bytes"],
+            },
+        )
 
     def _on_close(self) -> None:
+        if self._live_job is not None:
+            try:
+                self.after_cancel(self._live_job)
+            except Exception:
+                pass
+            self._live_job = None
+        for job in getattr(self, "_chart_jobs", {}).values():
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
         if self.capturer is not None:
             self.capturer.stop()
         self.destroy()
@@ -679,65 +1609,126 @@ class App(tk.Tk):
     # ---------- live capture ----------
     def _build_live(self) -> None:
         root = self.tab_live
-        ttk.Label(
-            root,
-            text="Watch this laptop as it happens. Each flow (one connection) goes through "
-                 "the same model.\nAttack flows are saved in output/live_alerts.db. "
-                 "The other tabs still show the saved data and never change.",
-            style="Muted.TLabel",
-            justify="left",
-        ).pack(anchor="w", pady=(0, 10))
 
-        bar = ttk.Frame(root)
-        bar.pack(fill="x")
-        ttk.Label(bar, text="Network card").pack(side="left", padx=(0, 6))
-        self.live_iface = ttk.Combobox(bar, width=44, state="readonly", values=["Default card"])
+        ctrl_outer, ctrl_body = self._panel(root, title="Live capture settings")
+        ctrl_outer.pack(fill="x", pady=(0, 8))
+        bar = tk.Frame(ctrl_body, bg=PANEL)
+        bar.pack(fill="x", padx=12, pady=8)
+
+        tk.Label(bar, text="Network card", bg=PANEL, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 8))
+        self.live_iface = ttk.Combobox(bar, width=42, state="readonly", values=["Default card"])
         self.live_iface.set("Default card")
         self.live_iface.pack(side="left", padx=(0, 12))
 
         self.live_button = ttk.Button(
-            bar, text="Start capture", style="Accent.TButton", command=self.toggle_live
+            bar, text="Start capture", style="LiveGo.TButton", command=self.toggle_live
         )
-        self.live_button.pack(side="left", padx=(0, 10))
-        self.live_state = ttk.Label(bar, text="", style="Muted.TLabel")
+        self.live_button.pack(side="left", padx=(0, 12))
+        self.live_state = tk.Label(bar, text="", bg=PANEL, fg=MUTED, font=(self.mono_family, 9))
         self.live_state.pack(side="left")
 
         self.live_help_box = ttk.Frame(root)
+        help_outer, help_body = self._panel(self.live_help_box, title="Setup required for live capture")
+        help_outer.pack(fill="x")
         help_text = tk.Text(
-            self.live_help_box, height=11, bg=PANEL, fg=MUTED, relief="flat",
-            wrap="word", font=(self.mono_family, 9), padx=10, pady=8,
+            help_body, height=8, bg=PANEL, fg=MUTED, relief="flat",
+            wrap="word", font=(self.mono_family, 9), padx=12, pady=8,
         )
         help_text.insert("1.0", live_capture.INSTALL_HELP)
         help_text.config(state="disabled")
         help_text.pack(fill="x")
 
         cards = ttk.Frame(root)
-        cards.pack(fill="x", pady=(12, 0))
-        self.live_packets = self._card(cards, "Packets seen")
-        self.live_flows = self._card(cards, "Flows scored")
-        self.live_attacks = self._card(cards, "Attack flows")
-        self.live_normal = self._card(cards, "Normal flows")
+        cards.pack(fill="x", pady=(0, 8))
+        self.live_packets = self._kpi_card(cards, "Packets seen", "packets", ACCENT_DARK, ACCENT)
+        self.live_flows = self._kpi_card(cards, "Flows scored", "flows", "#0891b2", "#06b6d4")
+        self.live_attacks = self._kpi_card(cards, "Attack flows", "attacks", "#dc2626", CRIMSON)
+        self.live_normal = self._kpi_card(cards, "Normal flows", "normal", "#059669", EMERALD)
         for i, card in enumerate(
             (self.live_packets, self.live_flows, self.live_attacks, self.live_normal)
         ):
             card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
             cards.columnconfigure(i, weight=1)
+            card.note.config(text="this session")
 
-        self.live_note = ttk.Label(root, text="", style="Muted.TLabel")
-        self.live_note.pack(anchor="w", pady=(12, 6))
+        split = tk.Frame(root, bg=BG)
+        split.pack(fill="both", expand=True)
+
+        def build_live_actions(parent: tk.Frame) -> None:
+            self.live_detail = tk.Label(
+                parent, text="Select a flow to trace or block its address.",
+                bg=PANEL, fg=MUTED, font=("Segoe UI", 8), anchor="w", justify="left", wraplength=260,
+            )
+            self.live_detail.pack(anchor="w", pady=(0, 6))
+
+            grid = tk.Frame(parent, bg=PANEL)
+            grid.pack(fill="x")
+            grid.columnconfigure(0, weight=1)
+            grid.columnconfigure(1, weight=1)
+
+            self.btn_trace = ttk.Button(
+                grid, text="Trace program", command=self._live_trace, state="disabled"
+            )
+            self.btn_trace.grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 5))
+
+            self.btn_report = ttk.Button(
+                grid, text="Save report", style="Accent.TButton", command=self._live_report
+            )
+            self.btn_report.grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 5))
+
+            self.btn_block = ttk.Button(
+                grid, text="Block address", style="Signal.TButton",
+                command=self._live_block, state="disabled",
+            )
+            self.btn_block.grid(row=1, column=0, sticky="ew", padx=(0, 4))
+
+            self.btn_unblock = ttk.Button(
+                grid, text="Unblock", command=self._live_unblock, state="disabled"
+            )
+            self.btn_unblock.grid(row=1, column=1, sticky="ew", padx=(4, 0))
+
+        self.live_inspector = self._build_inspector(
+            split,
+            "Flow inspector & response",
+            [
+                ("src_ep", "Source : Port"),
+                ("dst_ep", "Target : Port"),
+                ("proto_srv", "Proto / Service / Flag"),
+                ("fw", "Firewall Status"),
+            ],
+            action_builder=build_live_actions,
+            compact=True,
+        )
+        self.live_inspector["outer"].pack(side="right", fill="y", padx=(12, 0))
+
+        left = tk.Frame(split, bg=BG)
+        left.pack(side="left", fill="both", expand=True)
+
+        def build_live_note_header(head: tk.Frame) -> None:
+            self.live_note = tk.Label(
+                head, text="", bg=PANEL_HEAD, fg=MUTED,
+                font=(self.mono_family, 8), padx=11,
+            )
+            self.live_note.pack(side="right", fill="y")
 
         columns = [
             ("id", "#"), ("ts", "Time"), ("src", "Source"), ("dst", "Target"),
             ("service", "Service"), ("flag", "Flag"), ("prediction", "Pred"),
             ("severity", "Severity"), ("score", "Score"),
         ]
-        self.live_tree = self._tree(
-            root, columns,
-            {"id": 40, "ts": 145, "src": 118, "dst": 118, "service": 92,
-             "flag": 52, "prediction": 70, "severity": 80, "score": 62},
-            height=14,
+        self.live_tree, tree_panel = self._tree(
+            left, columns,
+            {"id": 34, "ts": 124, "src": 96, "dst": 96, "service": 70,
+             "flag": 44, "prediction": 58, "severity": 64, "score": 52},
+            height=11,
+            title="Live flow stream",
+            right_widget_fn=build_live_note_header,
         )
         self.live_tree.column("score", anchor="e")
+        self.live_tree.bind("<<TreeviewSelect>>", self._live_select)
+        tree_panel.pack(fill="both", expand=True)
+
+        self._cards_frame = cards
         self._refresh_live_help()
 
     def _refresh_live_help(self) -> None:
@@ -745,9 +1736,10 @@ class App(tk.Tk):
         if ok:
             self.live_help_box.pack_forget()
         else:
-            self.live_help_box.pack(fill="x", pady=(12, 0), before=self.live_note)
+            self.live_help_box.pack(fill="x", pady=(0, 10), before=self._cards_frame)
         if not (self.capturer and self.capturer.stats["running"]):
-            self.live_state.config(text=message)
+            self.live_state.config(text=message, fg=EMERALD_SOFT if ok else AMBER)
+            self._set_header_live_status("idle" if ok else "warning")
 
     def _fill_interfaces(self) -> None:
         if self._live_ifaces_filled:
@@ -783,20 +1775,25 @@ class App(tk.Tk):
         if not started:
             messagebox.showerror("Cannot start", message)
             return
-        self.live_button.config(text="Stop capture")
-        self.live_state.config(text="Listening…")
+        self.live_button.config(text="Stop capture", style="Signal.TButton")
+        self.live_state.config(text="Listening…", fg=EMERALD_SOFT)
+        self._set_header_live_status("running")
         self._poll_live()
 
     def _stop_live(self) -> None:
         if self.capturer is not None:
             self.capturer.stop()
-        self.live_button.config(text="Start capture")
+        self.live_button.config(text="Start capture", style="LiveGo.TButton")
         if self._live_job is not None:
             self.after_cancel(self._live_job)
             self._live_job = None
         self.load_live()
         error = self.capturer.stats["error"] if self.capturer else ""
-        self.live_state.config(text=f"Stopped. Problem: {error[:90]}" if error else "Stopped.")
+        self.live_state.config(
+            text=f"Stopped. Problem: {error[:80]}" if error else "Stopped.",
+            fg=CRIMSON if error else MUTED,
+        )
+        self._set_header_live_status("idle")
 
     def _poll_live(self) -> None:
         self._live_job = None
@@ -805,40 +1802,222 @@ class App(tk.Tk):
         stats = self.capturer.stats
         self.live_packets.value.config(text=f"{stats['packets']:,}")
         self.live_flows.value.config(text=f"{stats['flows']:,}")
-        self.live_attacks.value.config(text=f"{stats['attacks']:,}")
+        self.live_attacks.value.config(
+            text=f"{stats['attacks']:,}",
+            fg=CRIMSON if stats["attacks"] > 0 else INK,
+        )
         self.live_normal.value.config(text=f"{stats['normal']:,}")
         if stats["error"]:
-            self.live_state.config(text=f"Problem: {stats['error'][:90]}")
+            self.live_state.config(text=f"Problem: {stats['error'][:80]}", fg=CRIMSON)
         elif stats["running"]:
-            self.live_state.config(text="Listening…")
+            self.live_state.config(text="Listening on interface…", fg=EMERALD_SOFT)
         else:
-            self.live_button.config(text="Start capture")
-            self.live_state.config(text="Stopped.")
+            self.live_button.config(text="Start capture", style="LiveGo.TButton")
+            self.live_state.config(text="Stopped.", fg=MUTED)
+            self._set_header_live_status("idle")
         self.load_live()
         if stats["running"]:
             self._live_job = self.after(1000, self._poll_live)
 
     def load_live(self) -> None:
+        if self.capturer is not None and self.capturer.stats["flows"]:
+            rows = [dict(r) for r in self.capturer.recent_flows()]
+            mode = "live"
+        else:
+            rows = [dict(r) for r in live_capture.live_alerts(LIVE_DB, limit=300)]
+            mode = "saved"
+        total = live_capture.live_total(LIVE_DB)
+        signature = (mode, len(rows), rows[0].get("ts") if rows else "", total)
+        if signature == getattr(self, "_live_signature", None):
+            return
+        self._live_signature = signature
+
+        selected = self._selected_live_row()
         self.live_tree.delete(*self.live_tree.get_children())
-        if self.capturer is not None:
-            for i, r in enumerate(self.capturer.recent_flows(), 1):
-                self.live_tree.insert(
-                    "", "end",
-                    values=(i, r["ts"], r["src"], r["dst"], r["service"],
-                            r["flag"], r["prediction"], r["severity"], r["score"]),
-                    tags=(r["severity"] or "info",),
+        self._live_rows = {}
+        first_iid = None
+        reselected = False
+        for i, r in enumerate(rows, 1):
+            pred = str(r.get("prediction", "attack"))
+            sev = str(r.get("severity") or "info")
+            tag = "normal" if pred == "normal" else sev
+            if mode == "live":
+                values = (i, r.get("ts", ""), r.get("src", ""), r.get("dst", ""),
+                          r.get("service", ""), r.get("flag", ""), pred, sev, r.get("score", ""))
+            else:
+                values = (r.get("id", i), r.get("ts", ""), r.get("src", ""), r.get("dst", ""),
+                          r.get("service", ""), r.get("flag", ""), pred, sev, r.get("score", ""))
+            iid = self.live_tree.insert("", "end", values=values,
+                                        tags=(tag, "even" if i % 2 else "odd"))
+            self._live_rows[iid] = r
+            if first_iid is None:
+                first_iid = iid
+            if selected and r.get("ts") == selected.get("ts") and r.get("dst") == selected.get("dst"):
+                self.live_tree.selection_set(iid)
+                reselected = True
+        if not reselected and first_iid is not None:
+            self.live_tree.selection_set(first_iid)
+        self._live_select()
+
+        self.live_note.config(
+            text=f"{total:,} attack flows saved in output/live_alerts.db"
+        )
+
+    # ---------- actions on one live flow ----------
+    def _selected_live_row(self) -> dict | None:
+        tree = getattr(self, "live_tree", None)
+        if tree is None:
+            return None
+        picked = tree.selection()
+        if not picked:
+            return None
+        return (getattr(self, "_live_rows", {}) or {}).get(picked[0])
+
+    def _live_select(self, _event=None) -> None:
+        row = self._selected_live_row()
+        for button in (getattr(self, "btn_trace", None), getattr(self, "btn_block", None),
+                       getattr(self, "btn_unblock", None)):
+            if button is not None:
+                button.config(state="normal" if row else "disabled")
+        if row:
+            pred = str(row.get("prediction", "attack"))
+            sev = "normal" if pred == "normal" else str(row.get("severity") or "info")
+            score = float(row.get("score") or 0.0)
+            dst_ip = str(row.get("dst") or "")
+            fw = "BLOCKED by IDS" if dst_ip in self._blocked else "Not blocked"
+            self._update_inspector(
+                self.live_inspector,
+                f"{pred} ({row.get('severity', 'info')})",
+                sev,
+                score,
+                f"SCORE {score:.3f}",
+                {
+                    "src_ep": f"{row.get('src', '?')}:{row.get('sport', '?')}",
+                    "dst_ep": f"{dst_ip or '?'}:{row.get('dport', '?')}",
+                    "proto_srv": f"{row.get('protocol', '—')} / {row.get('service', '—')}  ·  {row.get('flag', '—')}",
+                    "fw": fw,
+                },
+            )
+            self.live_detail.config(
+                text=f"Target {dst_ip}:{row.get('dport', '?')}  ·  {pred}  ·  score {score:.3f}",
+                fg=SEV_COLOR.get(sev, MUTED),
+            )
+        else:
+            self._update_inspector(
+                self.live_inspector, "NO FLOW", "info", None, "", {}
+            )
+            self.live_detail.config(
+                text="Select a flow to trace or block its address.", fg=MUTED
+            )
+
+    def _live_trace(self) -> None:
+        row = self._selected_live_row()
+        if not row:
+            return
+        port = row.get("dport") or row.get("sport") or 0
+        text, error = find_local_process(str(row.get("dst")), int(port))
+        if error:
+            messagebox.showinfo("Trace program", error)
+        else:
+            messagebox.showinfo(
+                "Trace program",
+                f"This laptop talks to {row.get('dst')} with:\n\n{text}\n\n"
+                "The name is the program that made the traffic.",
+            )
+
+    def _live_block(self) -> None:
+        row = self._selected_live_row()
+        if not row:
+            return
+        ip = str(row.get("dst") or "")
+        if not ip:
+            return
+        ok = messagebox.askyesno(
+            "Block this address?",
+            f"Add a Windows Firewall rule that blocks all traffic to {ip}?\n\n"
+            "This changes a Windows setting. You can undo it with Unblock.\n"
+            "The app needs administrator rights for this.",
+        )
+        if not ok:
+            return
+        worked, message = firewall_block(ip)
+        if worked:
+            if ip not in self._blocked:
+                self._blocked.append(ip)
+            self._live_select()
+            messagebox.showinfo("Blocked", f"Traffic to {ip} is now blocked.\n\n{message}")
+        else:
+            messagebox.showerror("Block failed", message)
+
+    def _live_unblock(self) -> None:
+        row = self._selected_live_row()
+        ip = str((row or {}).get("dst") or "")
+        if not ip:
+            return
+        worked, message = firewall_unblock(ip)
+        if worked:
+            if ip in self._blocked:
+                self._blocked.remove(ip)
+            self._live_select()
+            messagebox.showinfo("Unblocked", message)
+        else:
+            messagebox.showinfo("Nothing to undo", message)
+
+    def _live_report(self) -> None:
+        rows = list((getattr(self, "_live_rows", {}) or {}).values())
+        if not rows:
+            rows = [dict(r) for r in live_capture.live_alerts(LIVE_DB, limit=300)]
+        stats = self.capturer.stats if self.capturer else {}
+        attacks = [r for r in rows if str(r.get("prediction", "attack")) == "attack"]
+
+        lines = [
+            "# Live capture report",
+            "",
+            f"- Written: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            f"- Laptop: {os.environ.get('COMPUTERNAME', 'unknown')}",
+            f"- Network card: {(stats.get('iface') or self.live_iface.get() or 'default') if hasattr(self, 'live_iface') else 'default'}",
+            f"- Packets seen: {stats.get('packets', 0):,}",
+            f"- Flows scored: {stats.get('flows', 0):,}",
+            f"- Attack flows this session: {stats.get('attacks', 0):,}",
+            f"- Normal flows this session: {stats.get('normal', 0):,}",
+            f"- Attack flows saved in output/live_alerts.db: {live_capture.live_total(LIVE_DB):,}",
+            f"- Addresses blocked from this window: {', '.join(self._blocked) if self._blocked else 'none'}",
+            "",
+            "## Flows in this window",
+            "",
+            "| Time | Source | Target | Service | Flag | Prediction | Severity | Score |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        for r in rows[:200]:
+            lines.append(
+                f"| {r.get('ts', '')} | {r.get('src', '')}:{r.get('sport', '?')} | "
+                f"{r.get('dst', '')}:{r.get('dport', '?')} | {r.get('service', '')} | "
+                f"{r.get('flag', '')} | {r.get('prediction', 'attack')} | "
+                f"{r.get('severity', '')} | {r.get('score', '')} |"
+            )
+        lines += ["", f"## Attack flows ({len(attacks)})", ""]
+        if attacks:
+            for r in attacks:
+                lines.append(
+                    f"- {r.get('ts', '')}  {r.get('src')}:{r.get('sport', '?')} -> "
+                    f"{r.get('dst')}:{r.get('dport', '?')}  {r.get('service', '')} "
+                    f"{r.get('flag', '')}  {r.get('severity', '')}  score {r.get('score')}"
                 )
         else:
-            for r in live_capture.live_alerts(LIVE_DB, limit=300):
-                self.live_tree.insert(
-                    "", "end",
-                    values=(r["id"], r["ts"], r["src"], r["dst"], r["service"],
-                            r["flag"], "attack", r["severity"], r["score"]),
-                    tags=(r["severity"] or "info",),
-                )
-        self.live_note.config(
-            text=f"{live_capture.live_total(LIVE_DB):,} attack flows saved in output/live_alerts.db"
-        )
+            lines.append("No attack flows.")
+        lines += ["", "## What the numbers mean", "",
+                  "Score is the model's chance that the flow is an attack (0 to 1).",
+                  "Severity is low under 0.40, medium from 0.40, high from 0.70, critical from 0.90."]
+
+        REPORT_DIR.mkdir(parents=True, exist_ok=True)
+        path = REPORT_DIR / f"live_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        try:
+            os.startfile(str(path))
+        except Exception:
+            pass
+        messagebox.showinfo("Report saved", f"Saved to:\n{path}")
+        self.live_note.config(text=f"Report saved in {path}")
 
 
 def self_test() -> int:
@@ -854,6 +2033,7 @@ def self_test() -> int:
     has_rows = len(app.alerts_tree.get_children()) > 0
     app.destroy()
     return 0 if has_rows else 1
+
 
 def main() -> None:
     app = App()

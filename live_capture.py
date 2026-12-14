@@ -17,6 +17,21 @@ Scapy is imported only when capture starts, so the app works without it.
 
 from __future__ import annotations
 
+# Imported here so that the frozen exe (PyInstaller) bundles the libraries
+# the saved model needs when it is loaded.
+import joblib  # noqa: F401
+import pandas  # noqa: F401
+import sklearn  # noqa: F401
+import sklearn.ensemble  # noqa: F401
+import sklearn.impute  # noqa: F401
+import sklearn.linear_model  # noqa: F401
+import sklearn.neighbors  # noqa: F401
+import sklearn.neural_network  # noqa: F401
+import sklearn.pipeline  # noqa: F401
+import sklearn.preprocessing  # noqa: F401
+import sklearn.svm  # noqa: F401
+import sklearn.tree  # noqa: F401
+
 import sqlite3
 import threading
 import time
@@ -392,6 +407,9 @@ class LiveCapturer:
                 "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "src": flow.src,
                 "dst": flow.dst,
+                "sport": flow.sport,
+                "dport": flow.dport,
+                "protocol": flow.proto,
                 "service": row["service"],
                 "flag": row["flag"],
                 "prediction": pred,

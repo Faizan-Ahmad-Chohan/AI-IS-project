@@ -27,6 +27,20 @@
 - Npcap 1.90 installed on the demo laptop (driver `npcap` running, `wpcap.dll` and `Packet.dll` in System32).
 - Checked on the real card: 12 s capture around 3 web requests gave 149 packets, 33 flows, 32 flow called normal, 1 flow called attack (http, flag S0, score 0.59, severity medium).
 
+## Live Capture actions
+- Select a row in the live table to act on it.
+- Trace program: runs `netstat -ano`, finds the PID of the open connection to the target, then `tasklist` names the program. Checked on a real connection: it named `svchost.exe (PID 4456)`.
+- Block address: adds two Windows Firewall rules (in and out) named `IDS block <ip> (in|out)`. Needs administrator rights. It asks first, and Unblock address removes both rules.
+- Save report: writes `output/reports/live_report_<time>.md` with the counters, every flow in the window, the attack list and the blocked addresses, then opens it.
+- Recent live rows now carry sport, dport and protocol so the actions know the target port.
+- The exe failed to score ("No module named 'sklearn'") because the model libraries were imported late and PyInstaller left them out. `live_capture.py` now imports joblib, pandas and sklearn at the top, and the build adds `--collect-submodules sklearn --collect-data sklearn --hidden-import pandas --hidden-import joblib --hidden-import scipy`. Checked in the exe: 4,233 packets, 27 flows scored, 3 attack flows.
+- The window size now comes from the screen so the action bar stays above the taskbar.
+- Redesigned `desktop_app.py` into a dark SOC interface: header status pills, icon sidebar, colored KPI icon cards, `Alerts over time` area chart, `Severity distribution` donut chart, `Kill-chain stages` bar chart, zebra-striped tables, and right-side detail inspectors across Alerts, Incidents, Predict, and Live Capture (with Trace/Block/Unblock/Save report inside the inspector). Added IP validation before Windows Firewall commands.
+
+- Layout fix: the right-hand inspector packed its action bar after the field list, so on a 1366x768 screen the buttons (Trace program, Block address, Unblock, Save report) were cut off. The action bar now packs to the bottom first, so it always shows.
+- The window now opens at the top of the screen (`+x+8`) and is at most `screen height - 104` tall, so the bottom of the window stays above the Windows taskbar.
+- Checked: `--selftest` exit 0 for `desktop_app.py` and for the rebuilt `IDSApp.exe` (107.0 MB). Tab screenshots saved in `output/screenshots/tab_*.png`.
+
 ## CSV samples for the Predict tab
 - The Predict tab needs a CSV with a header line of the 41 NSL-KDD feature names. The raw `KDDTest+.txt` and `KDDTrain+.txt` have no header, so the tab rejects them.
 - `src/make_csv_samples.py` writes `data/samples/KDDTest_mixed_20.csv` (10 normal + 10 attack), `KDDTest_200.csv`, and `KDDTrain_200.csv`. It reads `data/raw/` only; raw files are not changed.
