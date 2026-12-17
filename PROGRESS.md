@@ -48,6 +48,13 @@
 - `data/` is git-ignored, so the sample CSV files stay on the laptop. Run the script again to rebuild them.
 - Button text fix: the accent buttons (Start capture, Apply, Choose CSV) had dark text on a dark background. The text color is now light.
 
+## Live Capture: full classification per flow
+- `live_capture.py` now scores each live flow with three models: `output/ids_binary.joblib` (attack/normal + score), `output/ids_multi_tuned.joblib` (DoS, Probe, R2L, U2R or normal + confidence), and `output/malware_clf.joblib` (malware or goodware hint + probability).
+- The malware model expects 241 Android app markers (TUANDROMD permissions and API calls). A live flow has no app record, so each marker is set to 1 only when its name is found in the visible payload bytes (first 8,192 bytes of the flow). Encrypted traffic shows no markers and stays at the model's low base chance (0.0419). This is a hint, not a proof.
+- `output/live_alerts.db` gained four columns: `attack_type`, `type_conf`, `malware`, `malware_prob`. `open_live_db` adds them to an older table with `ALTER TABLE`. The saved-data tabs still read `output/alerts.db` read-only and do not change.
+- Live tab: new `Class` and `Malware` table columns. The flow inspector shows `Attack class` and `Malware hint` on one line per field, so the action bar stays visible. The report includes both columns and explains them.
+- Checked offline: a flow with markers in its payload got class DoS (0.54) and goodware (0.245); an empty-payload flow got goodware (0.0419); a saved row read back all four columns; an old-schema DB was migrated. `py_compile` OK, `--selftest` exit 0 for the source.
+
 ## Evaluation metrics (NSL-KDD test set)
 Binary detection:
 

@@ -2,8 +2,16 @@
 
 It reads packets from one network card with Scapy, groups them into flows
 (one flow = one 5-tuple), builds the 41 NSL-KDD feature columns, scores each
-flow with the saved binary model, and stores attack flows in
-output/live_alerts.db.
+flow with three saved models, and stores attack flows in output/live_alerts.db.
+
+  1. ids_binary.joblib      -> attack or normal, plus a score
+  2. ids_multi_tuned.joblib -> DoS, Probe, R2L, U2R or normal, plus confidence
+  3. malware_clf.joblib     -> malware or goodware hint, plus probability
+
+Model 3 was trained on Android app markers (TUANDROMD permissions and API
+calls). A live flow has no app record, so the markers are looked up in the
+visible payload bytes. A marker that is not seen stays 0. Encrypted traffic
+shows no markers and gets the model's low base chance.
 
 The saved-data tabs still read output/alerts.db in read-only mode. This module
 never writes to that file.
@@ -73,6 +81,9 @@ SIMILAR_TIME = 2.0     # NSL-KDD time window for the "count" features
 HOST_WINDOW = 100      # NSL-KDD uses the last 100 connections for dst_host_*
 IDLE_TIMEOUT = 3.0     # a flow closes after this many quiet seconds
 TICK = 0.5             # how often the reaper checks for finished flows
+PAYLOAD_LIMIT = 8192  # payload bytes kept per flow for the malware marker scan
+MULTI_MODEL_FILE = "ids_multi_tuned.joblib"
+MALWARE_MODEL_FILE = "malware_clf.joblib"
 
 INSTALL_HELP = (
     "Live capture needs two things:\n\n"
@@ -158,14 +169,35 @@ CREATE TABLE IF NOT EXISTS live_alerts (
     srv_count INTEGER,
     dst_host_count INTEGER,
     dst_host_srv_count INTEGER,
-    created_at TEXT
+    created_at TEXT,
+    attack_type TEXT,
+    type_conf REAL,
+    malware TEXT,
+    malware_prob REAL
 )
 """
+
+# Columns added after the first live_alerts table was created.
+LIVE_EXTRA_COLUMNS = (
+    ("attack_type", "TEXT"),
+    ("type_conf", "REAL"),
+    ("malware", "TEXT"),
+    ("malware_prob", "REAL"),
+)
+
+
+def _migrate_live_db(conn: sqlite3.Connection) -> None:
+    """Add the classification columns to an older live_alerts table."""
+    have = {row[1] for row in conn.execute("PRAGMA table_info(live_alerts)")}
+    for name, kind in LIVE_EXTRA_COLUMNS:
+        if name not in have:
+            conn.execute(f"ALTER TABLE live_alerts ADD COLUMN {name} {kind}")
 
 
 def open_live_db(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), check_same_thread=False)
     conn.execute(SCHEMA)
+    _migrate_live_db(conn)
     conn.commit()
     return conn
 
@@ -208,7 +240,7 @@ class _Flow:
     __slots__ = (
         "src", "dst", "sport", "dport", "proto", "start", "last",
         "src_bytes", "dst_bytes", "packets",
-        "syn", "synack", "fin", "rst", "urgent", "frag",
+        "syn", "synack", "fin", "rst", "urgent", "frag", "payload",
     )
 
     def __init__(self, src, sport, dst, dport, proto, now) -> None:
@@ -220,9 +252,11 @@ class _Flow:
         self.packets = 0
         self.syn = self.synack = self.fin = self.rst = 0
         self.urgent = self.frag = 0
+        self.payload = bytearray()
 
     def add(self, forward: bool, size: int, syn: int, synack: int,
-            fin: int, rst: int, urgent: int, frag: int) -> None:
+            fin: int, rst: int, urgent: int, frag: int,
+            payload: bytes = b"") -> None:
         self.last = time.time()
         self.packets += 1
         if forward:
@@ -235,6 +269,9 @@ class _Flow:
         self.rst = max(self.rst, rst)
         self.urgent = max(self.urgent, urgent)
         self.frag = max(self.frag, frag)
+        if payload and len(self.payload) < PAYLOAD_LIMIT:
+            room = PAYLOAD_LIMIT - len(self.payload)
+            self.payload.extend(payload[:room])
 
     def flag(self) -> str:
         """Approximate the NSL-KDD connection flag of this flow."""
@@ -269,7 +306,15 @@ class LiveCapturer:
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._model = None
+        self._multi = None
+        self._malware = None
+        self._malware_features: list[str] = []
+        self._malware_markers: list[bytes] = []
+        self._multi_missing = False
+        self._malware_missing = False
         self._errors = 0
+        self.multi_path = self.model_path.parent / MULTI_MODEL_FILE
+        self.malware_path = self.model_path.parent / MALWARE_MODEL_FILE
 
     # ---------- control ----------
     def start(self, iface: str = "", bpf: str = "ip") -> tuple[bool, str]:
@@ -358,6 +403,13 @@ class LiveCapturer:
             if ICMP in pkt:
                 sport = dport = 0
 
+            payload = b""
+            if layer is not None:
+                try:
+                    payload = bytes(layer.payload)
+                except Exception:
+                    payload = b""
+
             side_a = (ip.src, sport)
             side_b = (ip.dst, dport)
             key = (tuple(sorted((side_a, side_b))), proto)
@@ -368,7 +420,7 @@ class LiveCapturer:
                     flow = _Flow(ip.src, sport, ip.dst, dport, proto, time.time())
                     self._flows[key] = flow
                 forward = (ip.src, sport) == (flow.src, flow.sport)
-                flow.add(forward, size, syn, synack, fin, rst, urgent, frag)
+                flow.add(forward, size, syn, synack, fin, rst, urgent, frag, payload)
                 self.stats["packets"] += 1
         except Exception:
             self._errors += 1
@@ -401,6 +453,9 @@ class LiveCapturer:
             self.stats["error"] = f"Scoring failed: {exc}"
             return
 
+        attack_type, type_conf = self._classify_type(frame)
+        malware, malware_prob = self._classify_malware(bytes(flow.payload))
+
         severity = self.severity_fn(score)
         with self._lock:
             self._recent.append({
@@ -413,14 +468,75 @@ class LiveCapturer:
                 "service": row["service"],
                 "flag": row["flag"],
                 "prediction": pred,
+                "attack_type": attack_type,
+                "type_conf": round(type_conf, 4),
+                "malware": malware,
+                "malware_prob": round(malware_prob, 4),
                 "score": round(score, 4),
                 "severity": severity,
             })
         if pred == "attack":
             self.stats["attacks"] += 1
-            self._save(row, pred, score, flow)
+            self._save(row, pred, score, flow, attack_type, type_conf, malware, malware_prob)
         else:
             self.stats["normal"] += 1
+
+    def _classify_type(self, frame) -> tuple[str, float]:
+        """Five-class label (DoS, Probe, R2L, U2R, normal) for one flow."""
+        if self._multi_missing:
+            return "", 0.0
+        try:
+            if self._multi is None:
+                if not self.multi_path.exists():
+                    self._multi_missing = True
+                    return "", 0.0
+                import joblib
+
+                self._multi = joblib.load(self.multi_path)
+            proba = self._multi.predict_proba(frame)[0]
+            best = int(proba.argmax())
+            return str(self._multi.classes_[best]), float(proba[best])
+        except Exception as exc:
+            self._multi_missing = True
+            self.stats["error"] = f"Multi-class scoring failed: {exc}"
+            return "", 0.0
+
+    def _classify_malware(self, payload: bytes) -> tuple[str, float]:
+        """Malware hint for one flow, from the markers in its payload.
+
+        The malware model expects 241 Android app markers (permissions and
+        API calls from TUANDROMD). A flow has no app record, so a marker is
+        set to 1 only when its name is found in the visible payload bytes.
+        Encrypted traffic shows no markers and stays at the low base chance.
+        """
+        if self._malware_missing:
+            return "", 0.0
+        try:
+            if self._malware is None:
+                if not self.malware_path.exists():
+                    self._malware_missing = True
+                    return "", 0.0
+                import joblib
+
+                model = joblib.load(self.malware_path)
+                self._malware = model
+                self._malware_features = [str(c) for c in model.feature_names_in_]
+                self._malware_markers = [
+                    f.encode("latin-1", "ignore") for f in self._malware_features
+                ]
+            import pandas as pd
+
+            vec = [1 if marker in payload else 0 for marker in self._malware_markers]
+            fake = pd.DataFrame([vec], columns=self._malware_features)
+            proba = self._malware.predict_proba(fake)[0]
+            classes = list(self._malware.classes_)
+            idx = classes.index(1) if 1 in classes else len(classes) - 1
+            prob = float(proba[idx])
+            return ("malware" if prob >= 0.5 else "goodware"), prob
+        except Exception as exc:
+            self._malware_missing = True
+            self.stats["error"] = f"Malware scoring failed: {exc}"
+            return "", 0.0
 
     def _features(self, flow: _Flow) -> dict:
         dur = max(flow.last - flow.start, 0.0)
@@ -485,7 +601,9 @@ class LiveCapturer:
             "dst_host_srv_rerror_rate": rate(host_srv_rej, len(host_srv)),
         }
 
-    def _save(self, row: dict, pred: str, score: float, flow: _Flow) -> None:
+    def _save(self, row: dict, pred: str, score: float, flow: _Flow,
+              attack_type: str = "", type_conf: float = 0.0,
+              malware: str = "", malware_prob: float = 0.0) -> None:
         severity = self.severity_fn(score)
         try:
             conn = open_live_db(self.db_path)
@@ -493,8 +611,9 @@ class LiveCapturer:
                 conn.execute(
                     "INSERT INTO live_alerts (ts, src, dst, sport, dport, protocol, service, "
                     "flag, prediction, score, severity, duration, src_bytes, dst_bytes, "
-                    "count, srv_count, dst_host_count, dst_host_srv_count, created_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "count, srv_count, dst_host_count, dst_host_srv_count, created_at, "
+                    "attack_type, type_conf, malware, malware_prob) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                         flow.src, flow.dst, flow.sport, flow.dport, flow.proto,
@@ -503,6 +622,7 @@ class LiveCapturer:
                         row["count"], row["srv_count"], row["dst_host_count"],
                         row["dst_host_srv_count"],
                         datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        attack_type, round(type_conf, 4), malware, round(malware_prob, 4),
                     ),
                 )
                 conn.commit()

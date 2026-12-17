@@ -608,7 +608,7 @@ class App(tk.Tk):
         model_pill = tk.Frame(right, bg="#172338")
         model_pill.pack(side="right")
         tk.Label(
-            model_pill, text="MODEL: RF BINARY", bg="#172338", fg=ACCENT,
+            model_pill, text="MODELS: RF BINARY · MULTI · MALWARE", bg="#172338", fg=ACCENT,
             font=(self.mono_family, 8, "bold"), padx=10, pady=5,
         ).pack()
 
@@ -792,16 +792,31 @@ class App(tk.Tk):
         labels: dict[str, tk.Label] = {}
         grid = tk.Frame(pad, bg=PANEL)
         grid.pack(fill="both", expand=True)
-        for key, label in fields:
-            row = tk.Frame(grid, bg=PANEL)
-            row.pack(fill="x", pady=2 if compact else 3)
-            tk.Label(row, text=label.upper(), bg=PANEL, fg=DIM,
-                     font=(self.head_family, 7, "bold"), anchor="w").pack(anchor="w")
-            val = tk.Label(row, text="—", bg=PANEL, fg=FG,
-                           font=(self.mono_family, 8),
-                           anchor="w", justify="left", wraplength=260)
-            val.pack(anchor="w")
-            labels[key] = val
+        if compact:
+            # One line per field, so the extra class and malware fields fit
+            # above the action bar on a short screen.
+            grid.columnconfigure(0, minsize=112)
+            grid.columnconfigure(1, weight=1)
+            for i, (key, label) in enumerate(fields):
+                tk.Label(grid, text=label.upper(), bg=PANEL, fg=DIM,
+                         font=(self.head_family, 7, "bold"), anchor="w",
+                         justify="left").grid(row=i, column=0, sticky="w", pady=2)
+                val = tk.Label(grid, text="—", bg=PANEL, fg=FG,
+                               font=(self.mono_family, 8),
+                               anchor="w", justify="left", wraplength=150)
+                val.grid(row=i, column=1, sticky="w", pady=2)
+                labels[key] = val
+        else:
+            for key, label in fields:
+                row = tk.Frame(grid, bg=PANEL)
+                row.pack(fill="x", pady=3)
+                tk.Label(row, text=label.upper(), bg=PANEL, fg=DIM,
+                         font=(self.head_family, 7, "bold"), anchor="w").pack(anchor="w")
+                val = tk.Label(row, text="—", bg=PANEL, fg=FG,
+                               font=(self.mono_family, 8),
+                               anchor="w", justify="left", wraplength=260)
+                val.pack(anchor="w")
+                labels[key] = val
 
         return {
             "outer": outer,
@@ -1694,6 +1709,8 @@ class App(tk.Tk):
                 ("src_ep", "Source : Port"),
                 ("dst_ep", "Target : Port"),
                 ("proto_srv", "Proto / Service / Flag"),
+                ("class", "Attack Class"),
+                ("malware", "Malware Hint"),
                 ("fw", "Firewall Status"),
             ],
             action_builder=build_live_actions,
@@ -1714,12 +1731,14 @@ class App(tk.Tk):
         columns = [
             ("id", "#"), ("ts", "Time"), ("src", "Source"), ("dst", "Target"),
             ("service", "Service"), ("flag", "Flag"), ("prediction", "Pred"),
+            ("attack_type", "Class"), ("malware", "Malware"),
             ("severity", "Severity"), ("score", "Score"),
         ]
         self.live_tree, tree_panel = self._tree(
             left, columns,
-            {"id": 34, "ts": 124, "src": 96, "dst": 96, "service": 70,
-             "flag": 44, "prediction": 58, "severity": 64, "score": 52},
+            {"id": 30, "ts": 110, "src": 86, "dst": 86, "service": 58,
+             "flag": 36, "prediction": 46, "attack_type": 50, "malware": 62,
+             "severity": 54, "score": 44},
             height=11,
             title="Live flow stream",
             right_widget_fn=build_live_note_header,
@@ -1841,12 +1860,16 @@ class App(tk.Tk):
             pred = str(r.get("prediction", "attack"))
             sev = str(r.get("severity") or "info")
             tag = "normal" if pred == "normal" else sev
+            aclass = str(r.get("attack_type") or "—")
+            mal = str(r.get("malware") or "—")
             if mode == "live":
                 values = (i, r.get("ts", ""), r.get("src", ""), r.get("dst", ""),
-                          r.get("service", ""), r.get("flag", ""), pred, sev, r.get("score", ""))
+                          r.get("service", ""), r.get("flag", ""), pred, aclass, mal,
+                          sev, r.get("score", ""))
             else:
                 values = (r.get("id", i), r.get("ts", ""), r.get("src", ""), r.get("dst", ""),
-                          r.get("service", ""), r.get("flag", ""), pred, sev, r.get("score", ""))
+                          r.get("service", ""), r.get("flag", ""), pred, aclass, mal,
+                          sev, r.get("score", ""))
             iid = self.live_tree.insert("", "end", values=values,
                                         tags=(tag, "even" if i % 2 else "odd"))
             self._live_rows[iid] = r
@@ -1885,6 +1908,12 @@ class App(tk.Tk):
             score = float(row.get("score") or 0.0)
             dst_ip = str(row.get("dst") or "")
             fw = "BLOCKED by IDS" if dst_ip in self._blocked else "Not blocked"
+            aclass = str(row.get("attack_type") or "")
+            type_conf = float(row.get("type_conf") or 0.0)
+            mal = str(row.get("malware") or "")
+            mal_prob = float(row.get("malware_prob") or 0.0)
+            class_txt = f"{aclass} · {type_conf:.2f}" if aclass else "—"
+            mal_txt = f"{mal} · {mal_prob:.3f}" if mal else "—"
             self._update_inspector(
                 self.live_inspector,
                 f"{pred} ({row.get('severity', 'info')})",
@@ -1895,11 +1924,13 @@ class App(tk.Tk):
                     "src_ep": f"{row.get('src', '?')}:{row.get('sport', '?')}",
                     "dst_ep": f"{dst_ip or '?'}:{row.get('dport', '?')}",
                     "proto_srv": f"{row.get('protocol', '—')} / {row.get('service', '—')}  ·  {row.get('flag', '—')}",
+                    "class": class_txt,
+                    "malware": mal_txt,
                     "fw": fw,
                 },
             )
             self.live_detail.config(
-                text=f"Target {dst_ip}:{row.get('dport', '?')}  ·  {pred}  ·  score {score:.3f}",
+                text=f"Target {dst_ip}:{row.get('dport', '?')}  ·  {pred}  ·  {aclass or '—'}  ·  score {score:.3f}",
                 fg=SEV_COLOR.get(sev, MUTED),
             )
         else:
@@ -1985,14 +2016,15 @@ class App(tk.Tk):
             "",
             "## Flows in this window",
             "",
-            "| Time | Source | Target | Service | Flag | Prediction | Severity | Score |",
-            "|---|---|---|---|---|---|---|---|",
+            "| Time | Source | Target | Service | Flag | Prediction | Class | Malware | Severity | Score |",
+            "|---|---|---|---|---|---|---|---|---|---|",
         ]
         for r in rows[:200]:
             lines.append(
                 f"| {r.get('ts', '')} | {r.get('src', '')}:{r.get('sport', '?')} | "
                 f"{r.get('dst', '')}:{r.get('dport', '?')} | {r.get('service', '')} | "
                 f"{r.get('flag', '')} | {r.get('prediction', 'attack')} | "
+                f"{r.get('attack_type') or '—'} | {r.get('malware') or '—'} | "
                 f"{r.get('severity', '')} | {r.get('score', '')} |"
             )
         lines += ["", f"## Attack flows ({len(attacks)})", ""]
@@ -2001,13 +2033,17 @@ class App(tk.Tk):
                 lines.append(
                     f"- {r.get('ts', '')}  {r.get('src')}:{r.get('sport', '?')} -> "
                     f"{r.get('dst')}:{r.get('dport', '?')}  {r.get('service', '')} "
-                    f"{r.get('flag', '')}  {r.get('severity', '')}  score {r.get('score')}"
+                    f"{r.get('flag', '')}  {r.get('severity', '')}  score {r.get('score')}  "
+                    f"class {r.get('attack_type') or '—'}  malware {r.get('malware') or '—'}"
                 )
         else:
             lines.append("No attack flows.")
         lines += ["", "## What the numbers mean", "",
-                  "Score is the model's chance that the flow is an attack (0 to 1).",
-                  "Severity is low under 0.40, medium from 0.40, high from 0.70, critical from 0.90."]
+                  "Score is the binary model's chance that the flow is an attack (0 to 1).",
+                  "Severity is low under 0.40, medium from 0.40, high from 0.70, critical from 0.90.",
+                  "Class is the five-class model's label (DoS, Probe, R2L, U2R or normal).",
+                  "Malware is a hint from the TUANDROMD model. It looks for Android app markers",
+                  "in the visible payload, so encrypted traffic stays at the low base chance."]
 
         REPORT_DIR.mkdir(parents=True, exist_ok=True)
         path = REPORT_DIR / f"live_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
