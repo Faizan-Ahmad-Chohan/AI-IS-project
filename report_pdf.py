@@ -314,10 +314,11 @@ def write_live_report(
             cell(sev, sev_color, True),
             cell(r.get("score")),
         ])
-    if len(data) == 1:
-        data.append([Paragraph("No flows in this window.", styles["td"])] + [""] * 9)
+    empty = len(data) == 1
+    if empty:
+        data.append([Paragraph("No flows in this window.", styles["td"])])
     flows_table = Table(data, colWidths=widths, repeatRows=1)
-    flows_table.setStyle(TableStyle([
+    flow_style = [
         ("BACKGROUND", (0, 0), (-1, 0), NAVY),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("TOPPADDING", (0, 0), (-1, -1), 3.5),
@@ -327,7 +328,10 @@ def write_live_report(
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, ZEBRA]),
         ("LINEBELOW", (0, 0), (-1, -1), 0.35, LINE),
         ("BOX", (0, 0), (-1, -1), 0.6, LINE),
-    ]))
+    ]
+    if empty:
+        flow_style.append(("SPAN", (0, 1), (-1, 1)))
+    flows_table.setStyle(TableStyle(flow_style))
     story.append(flows_table)
 
     # Attack flows list

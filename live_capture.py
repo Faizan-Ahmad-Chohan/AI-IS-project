@@ -202,6 +202,14 @@ def open_live_db(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def ensure_live_db(path: Path) -> None:
+    """Add the schema or missing columns to an existing live database."""
+    path = Path(path)
+    if not path.exists():
+        return
+    open_live_db(path).close()
+
+
 def live_alerts(path: Path, limit: int = 300) -> list[sqlite3.Row]:
     """Newest live alerts first."""
     if not Path(path).exists():

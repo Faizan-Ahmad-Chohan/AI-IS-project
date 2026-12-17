@@ -55,6 +55,14 @@
 - Live tab: new `Class` and `Malware` table columns. The flow inspector shows `Attack class` and `Malware hint` on one line per field, so the action bar stays visible. The report includes both columns and explains them.
 - Checked offline: a flow with markers in its payload got class DoS (0.54) and goodware (0.245); an empty-payload flow got goodware (0.0419); a saved row read back all four columns; an old-schema DB was migrated. `py_compile` OK, `--selftest` exit 0 for the source.
 
+## Live capture fixes, PDF report and keyboard controls
+- Live tab stat cards no longer show "—". When no capture runs, the cards show 0 for the session counters and the saved attack count from `output/live_alerts.db` (`Packets 0`, `Flows 0`, `Attack flows 166`, `Normal flows 0` on the demo DB). While capture runs they show the session counters again.
+- `output/live_alerts.db` is migrated when the Live tab opens (`live_capture.ensure_live_db`), so old tables gain `attack_type`, `type_conf`, `malware` and `malware_prob`. Old rows keep empty values and show `—`.
+- New module `report_pdf.py`: builds an A4 landscape PDF with ReportLab. It has a dark header bar, five summary cards (packets, flows, attacks, normal, saved attacks), a meta strip, class and severity summaries, the flow table, the attack table, notes and page numbers. `Save PDF report` (or Ctrl+S) writes `output/reports/live_report_<time>.pdf` and opens it.
+- ReportLab is added to the build (`IDSApp.spec` collects `reportlab`) and to the venv.
+- Keyboard controls: Ctrl+1 to Ctrl+5 switch tabs, F1 opens the shortcut list, F5 refreshes the current tab, Ctrl+O picks a CSV on Predict, Ctrl+S saves the live PDF report, Ctrl+L starts or stops capture, Alt+Left/Right pages through Alerts, Up/Down moves in the focused table, and T/B/U trace, block or unblock the selected live flow. The sidebar footer has an `F1 Keyboard shortcuts` label.
+- Checked: `py_compile` OK, `desktop_app.py --selftest` exit 0, idle cards show `0 0 166 0`, a PDF of 166 saved rows was written through the app path.
+
 ## Evaluation metrics (NSL-KDD test set)
 Binary detection:
 

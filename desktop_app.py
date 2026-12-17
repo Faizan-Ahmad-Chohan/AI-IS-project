@@ -29,6 +29,7 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageDraw, ImageTk
 
 import live_capture
+import report_pdf
 from live_capture import FEATURES
 
 APP_TITLE = "IDS Console — Network Intrusion Detection"
@@ -384,6 +385,8 @@ class App(tk.Tk):
         self._blocked: list[str] = []
         self._live_ifaces_filled = False
         self._iface_names: dict[str, str] = {}
+        self._live_db_ready = False
+        self._predict_path: str | None = None
         self._img_refs: list[ImageTk.PhotoImage] = []
         self._nav_icons: dict[str, tuple[ImageTk.PhotoImage, ImageTk.PhotoImage]] = {}
         self.current = "overview"
@@ -396,6 +399,7 @@ class App(tk.Tk):
         self._styles()
         self._build_header()
         self._build_tabs()
+        self._bind_keys()
 
         if not DB_PATH.exists():
             messagebox.showwarning(
@@ -708,6 +712,10 @@ class App(tk.Tk):
         tk.Label(box, text="alerts.db (read-only)\nlive_alerts.db (live)",
                  bg=PANEL, fg=MUTED, font=(self.mono_family, 8),
                  justify="left", anchor="w").pack(anchor="w", padx=10, pady=(0, 8))
+        hint = tk.Label(foot, text="F1  Keyboard shortcuts", bg=SIDEBAR, fg=MUTED,
+                        font=(self.mono_family, 8), anchor="w", cursor="hand2")
+        hint.pack(fill="x", padx=4, pady=(8, 0))
+        hint.bind("<Button-1>", lambda _e: self._show_shortcuts())
 
         self._show_tab("overview")
 
@@ -747,6 +755,18 @@ class App(tk.Tk):
             self._fill_interfaces()
             self._refresh_live_help()
             self.load_live()
+        tree = {
+            "overview": getattr(self, "overview_tree", None),
+            "alerts": getattr(self, "alerts_tree", None),
+            "incidents": getattr(self, "incidents_tree", None),
+            "predict": getattr(self, "predict_tree", None),
+            "live": getattr(self, "live_tree", None),
+        }.get(key)
+        if tree is not None:
+            try:
+                tree.focus_set()
+            except tk.TclError:
+                pass
 
     # ---------- detail inspector builder ----------
     def _build_inspector(self, parent, title: str, fields: list[tuple[str, str]],
@@ -1500,6 +1520,10 @@ class App(tk.Tk):
         )
         if not path:
             return
+        self._predict_path = path
+        self._score_predict(path)
+
+    def _score_predict(self, path: str) -> None:
         if not MODEL_PATH.exists():
             messagebox.showerror("No model", "output/ids_binary.joblib was not found.")
             return
@@ -1687,7 +1711,7 @@ class App(tk.Tk):
             self.btn_trace.grid(row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 5))
 
             self.btn_report = ttk.Button(
-                grid, text="Save report", style="Accent.TButton", command=self._live_report
+                grid, text="Save PDF report", style="Accent.TButton", command=self._live_report
             )
             self.btn_report.grid(row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 5))
 
@@ -1819,13 +1843,7 @@ class App(tk.Tk):
         if self.capturer is None:
             return
         stats = self.capturer.stats
-        self.live_packets.value.config(text=f"{stats['packets']:,}")
-        self.live_flows.value.config(text=f"{stats['flows']:,}")
-        self.live_attacks.value.config(
-            text=f"{stats['attacks']:,}",
-            fg=CRIMSON if stats["attacks"] > 0 else INK,
-        )
-        self.live_normal.value.config(text=f"{stats['normal']:,}")
+        self._update_live_cards()
         if stats["error"]:
             self.live_state.config(text=f"Problem: {stats['error'][:80]}", fg=CRIMSON)
         elif stats["running"]:
@@ -1838,7 +1856,33 @@ class App(tk.Tk):
         if stats["running"]:
             self._live_job = self.after(1000, self._poll_live)
 
+    def _update_live_cards(self) -> None:
+        """Show the session counters, or the saved attack count when idle."""
+        stats = self.capturer.stats if self.capturer is not None else None
+        if stats is not None and (stats["running"] or stats["packets"] or stats["flows"]):
+            packets, flows = stats["packets"], stats["flows"]
+            attacks, normal = stats["attacks"], stats["normal"]
+            attack_note = "this session"
+        else:
+            packets = flows = normal = 0
+            attacks = live_capture.live_total(LIVE_DB)
+            attack_note = "saved in live_alerts.db"
+        self.live_packets.value.config(text=f"{packets:,}")
+        self.live_flows.value.config(text=f"{flows:,}")
+        self.live_attacks.value.config(
+            text=f"{attacks:,}", fg=CRIMSON if attacks > 0 else INK
+        )
+        self.live_normal.value.config(text=f"{normal:,}")
+        self.live_packets.note.config(text="this session")
+        self.live_flows.note.config(text="this session")
+        self.live_attacks.note.config(text=attack_note)
+        self.live_normal.note.config(text="this session")
+
     def load_live(self) -> None:
+        if not self._live_db_ready:
+            live_capture.ensure_live_db(LIVE_DB)
+            self._live_db_ready = True
+        self._update_live_cards()
         if self.capturer is not None and self.capturer.stats["flows"]:
             rows = [dict(r) for r in self.capturer.recent_flows()]
             mode = "live"
@@ -1883,7 +1927,7 @@ class App(tk.Tk):
         self._live_select()
 
         self.live_note.config(
-            text=f"{total:,} attack flows saved in output/live_alerts.db"
+            text=f"{total:,} saved · output/live_alerts.db"
         )
 
     # ---------- actions on one live flow ----------
@@ -1999,61 +2043,127 @@ class App(tk.Tk):
         if not rows:
             rows = [dict(r) for r in live_capture.live_alerts(LIVE_DB, limit=300)]
         stats = self.capturer.stats if self.capturer else {}
-        attacks = [r for r in rows if str(r.get("prediction", "attack")) == "attack"]
-
-        lines = [
-            "# Live capture report",
-            "",
-            f"- Written: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-            f"- Laptop: {os.environ.get('COMPUTERNAME', 'unknown')}",
-            f"- Network card: {(stats.get('iface') or self.live_iface.get() or 'default') if hasattr(self, 'live_iface') else 'default'}",
-            f"- Packets seen: {stats.get('packets', 0):,}",
-            f"- Flows scored: {stats.get('flows', 0):,}",
-            f"- Attack flows this session: {stats.get('attacks', 0):,}",
-            f"- Normal flows this session: {stats.get('normal', 0):,}",
-            f"- Attack flows saved in output/live_alerts.db: {live_capture.live_total(LIVE_DB):,}",
-            f"- Addresses blocked from this window: {', '.join(self._blocked) if self._blocked else 'none'}",
-            "",
-            "## Flows in this window",
-            "",
-            "| Time | Source | Target | Service | Flag | Prediction | Class | Malware | Severity | Score |",
-            "|---|---|---|---|---|---|---|---|---|---|",
-        ]
-        for r in rows[:200]:
-            lines.append(
-                f"| {r.get('ts', '')} | {r.get('src', '')}:{r.get('sport', '?')} | "
-                f"{r.get('dst', '')}:{r.get('dport', '?')} | {r.get('service', '')} | "
-                f"{r.get('flag', '')} | {r.get('prediction', 'attack')} | "
-                f"{r.get('attack_type') or '—'} | {r.get('malware') or '—'} | "
-                f"{r.get('severity', '')} | {r.get('score', '')} |"
+        written = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        interface = self.live_iface.get() if hasattr(self, "live_iface") else "default"
+        path = REPORT_DIR / f"live_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
+        try:
+            report_pdf.write_live_report(
+                path,
+                written=written,
+                host=os.environ.get("COMPUTERNAME", "unknown"),
+                interface=interface or "default",
+                packets=int(stats.get("packets", 0)),
+                flows=int(stats.get("flows", 0)),
+                attacks=int(stats.get("attacks", 0)),
+                normal=int(stats.get("normal", 0)),
+                saved=int(live_capture.live_total(LIVE_DB)),
+                blocked=list(self._blocked),
+                rows=rows,
             )
-        lines += ["", f"## Attack flows ({len(attacks)})", ""]
-        if attacks:
-            for r in attacks:
-                lines.append(
-                    f"- {r.get('ts', '')}  {r.get('src')}:{r.get('sport', '?')} -> "
-                    f"{r.get('dst')}:{r.get('dport', '?')}  {r.get('service', '')} "
-                    f"{r.get('flag', '')}  {r.get('severity', '')}  score {r.get('score')}  "
-                    f"class {r.get('attack_type') or '—'}  malware {r.get('malware') or '—'}"
-                )
-        else:
-            lines.append("No attack flows.")
-        lines += ["", "## What the numbers mean", "",
-                  "Score is the binary model's chance that the flow is an attack (0 to 1).",
-                  "Severity is low under 0.40, medium from 0.40, high from 0.70, critical from 0.90.",
-                  "Class is the five-class model's label (DoS, Probe, R2L, U2R or normal).",
-                  "Malware is a hint from the TUANDROMD model. It looks for Android app markers",
-                  "in the visible payload, so encrypted traffic stays at the low base chance."]
-
-        REPORT_DIR.mkdir(parents=True, exist_ok=True)
-        path = REPORT_DIR / f"live_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except Exception as exc:
+            messagebox.showerror("Report failed", f"Cannot write the PDF:\n{exc}")
+            return
         try:
             os.startfile(str(path))
         except Exception:
             pass
-        messagebox.showinfo("Report saved", f"Saved to:\n{path}")
-        self.live_note.config(text=f"Report saved in {path}")
+        messagebox.showinfo("Report saved", f"PDF saved to:\n{path}")
+        self.live_note.config(text=f"PDF saved · {path.name}")
+
+    # ---------- keyboard controls ----------
+    def _bind_keys(self) -> None:
+        for i, key in enumerate(("overview", "alerts", "incidents", "predict", "live"), 1):
+            self.bind_all(f"<Control-Key-{i}>", lambda _e, k=key: self._show_tab(k))
+        self.bind_all("<F1>", lambda _e: self._show_shortcuts())
+        self.bind_all("<F5>", lambda _e: self._refresh_current())
+        self.bind_all("<Control-o>", lambda _e: self._key_predict())
+        self.bind_all("<Control-s>", lambda _e: self._key_report())
+        self.bind_all("<Control-l>", lambda _e: self._key_toggle_live())
+        self.bind_all("<Alt-Left>", lambda _e: self._alerts_page(-1))
+        self.bind_all("<Alt-Right>", lambda _e: self._alerts_page(1))
+        self.live_tree.bind("<Key-t>", lambda _e: self._live_trace())
+        self.live_tree.bind("<Key-b>", lambda _e: self._live_block())
+        self.live_tree.bind("<Key-u>", lambda _e: self._live_unblock())
+
+    def _key_predict(self) -> None:
+        self._show_tab("predict")
+        self.run_predict()
+
+    def _key_report(self) -> None:
+        if self.current != "live":
+            self._show_tab("live")
+        self._live_report()
+
+    def _key_toggle_live(self) -> None:
+        if self.current != "live":
+            self._show_tab("live")
+        self.toggle_live()
+
+    def _alerts_page(self, step: int) -> None:
+        if self.current != "alerts":
+            return
+        self.load_alerts(getattr(self, "page", 1) + step)
+
+    def _refresh_current(self) -> None:
+        key = self.current
+        if key == "overview":
+            self.load_overview()
+        elif key == "alerts":
+            self._fill_filter_options()
+            self.load_alerts(getattr(self, "page", 1))
+        elif key == "incidents":
+            self.load_incidents()
+        elif key == "predict":
+            path = self._predict_path
+            if path and Path(path).exists():
+                self._score_predict(path)
+            else:
+                self.run_predict()
+        elif key == "live":
+            self._refresh_live_help()
+            self._live_signature = None
+            self.load_live()
+
+    def _show_shortcuts(self) -> None:
+        win = tk.Toplevel(self)
+        win.title("Keyboard shortcuts")
+        win.configure(bg=BG)
+        win.resizable(False, False)
+        win.transient(self)
+        win.geometry(f"+{self.winfo_rootx() + 140}+{self.winfo_rooty() + 90}")
+        head = tk.Frame(win, bg=TOPBAR)
+        head.pack(fill="x")
+        tk.Label(head, text="KEYBOARD SHORTCUTS", bg=TOPBAR, fg=INK,
+                 font=(self.head_family, 11, "bold"), padx=16, pady=10).pack(side="left")
+        body = tk.Frame(win, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        body.pack(fill="both", expand=True)
+        shortcuts = [
+            ("F1", "Show this list"),
+            ("F5", "Refresh the current tab"),
+            ("Ctrl+1 ... Ctrl+5", "Overview, Alerts, Incidents, Predict, Live capture"),
+            ("Ctrl+O", "Choose a CSV and predict"),
+            ("Ctrl+S", "Save the live report as a PDF"),
+            ("Ctrl+L", "Start or stop live capture"),
+            ("Alt+Left / Alt+Right", "Previous / next page in Alerts"),
+            ("Up / Down", "Move through rows in the focused table"),
+            ("T", "Trace program for the selected live flow"),
+            ("B", "Block the selected live flow address"),
+            ("U", "Unblock the selected live flow address"),
+        ]
+        for key, text in shortcuts:
+            row = tk.Frame(body, bg=PANEL)
+            row.pack(fill="x", padx=14, pady=3)
+            tk.Label(row, text=key, bg=PANEL_HEAD, fg=ACCENT, width=20,
+                     font=(self.mono_family, 8, "bold"), padx=6, pady=3,
+                     anchor="w").pack(side="left")
+            tk.Label(row, text=text, bg=PANEL, fg=FG, font=("Segoe UI", 9),
+                     anchor="w").pack(side="left", padx=(10, 0))
+        foot = tk.Frame(body, bg=PANEL)
+        foot.pack(fill="x", padx=14, pady=(10, 12))
+        ttk.Button(foot, text="Close  (Esc)", style="Accent.TButton",
+                   command=win.destroy).pack(side="right")
+        win.bind("<Escape>", lambda _e: win.destroy())
+        win.focus_force()
 
 
 def self_test() -> int:
