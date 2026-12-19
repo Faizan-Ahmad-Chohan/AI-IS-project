@@ -67,6 +67,13 @@
 - `Save PDF report` and Ctrl+S now open a Save As dialog. The user types the file name and picks the folder. The default name is `live_report_<time>.pdf` in `output/reports/`.
 - The app remembers the last folder chosen for the next report. Cancel writes no file. A name without `.pdf` gets the `.pdf` ending added.
 - Source checked with a test that faked the Save As dialog: file written at the chosen path, cancel wrote nothing.
+- Checked in the built `IDSApp.exe` (Dec 19 14:47 build): Live tab -> Save PDF report opened the Save As window with the default name `live_report_<time>.pdf` in `output/reports`. A custom name in a custom folder (`soc_scan_dec19.pdf` in `Documents\IDS Custom Reports`) saved a 15-page PDF, the app showed the `Report saved` box with the full path, and the PDF opened in Edge. Ctrl+S was not tried in the exe.
+
+## Fix: dst_host_srv_diff_host_rate in live_capture.py
+- Before, `dst_host_srv_diff_host_rate` was always 0. The count asked for flows with a different destination host, but the list already held only flows to the current destination host.
+- The feature is the share of flows to the same destination host and service that come from a different source host. The flow history now keeps the source IP, and the count uses `h["src"] != flow.src`.
+- Checked in the source: 4 flows to the same host and service from 2 source hosts gave rates `0.0, 0.5, 0.3333, 0.5`, and one source host gave `0.0`. `py_compile` OK, `desktop_app.py --selftest` exit 0.
+- Rebuilt `IDSApp.exe` (Dec 19 14:47, 110,866,964 bytes). `--selftest` exit 0. Read back the bundled `live_capture` code from the exe: it now uses `h['src'] != flow.src`.
 
 ## Evaluation metrics (NSL-KDD test set)
 Binary detection:

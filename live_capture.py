@@ -550,8 +550,9 @@ class LiveCapturer:
         dur = max(flow.last - flow.start, 0.0)
         service = service_for_ports(flow.sport, flow.dport)
         flag = flow.flag()
-        record = {"ts": flow.last, "dst": flow.dst, "service": service,
-                  "flag": flag, "sport": flow.sport, "dport": flow.dport}
+        record = {"ts": flow.last, "src": flow.src, "dst": flow.dst,
+                  "service": service, "flag": flag, "sport": flow.sport,
+                  "dport": flow.dport}
         self._history.append(record)
 
         recent = [h for h in self._history if flow.last - h["ts"] <= SIMILAR_TIME]
@@ -602,7 +603,7 @@ class LiveCapturer:
             "dst_host_same_srv_rate": rate(len(host_srv), len(host_base)),
             "dst_host_diff_srv_rate": rate(len([h for h in host_base if h["service"] != service]), len(host_base)),
             "dst_host_same_src_port_rate": rate(len([h for h in host_base if h["sport"] == flow.sport]), len(host_base)),
-            "dst_host_srv_diff_host_rate": rate(len([h for h in host_srv if h["dst"] != flow.dst]), len(host_srv)),
+            "dst_host_srv_diff_host_rate": rate(len([h for h in host_srv if h["src"] != flow.src]), len(host_srv)),
             "dst_host_serror_rate": rate(sum(1 for h in host_base if h["flag"] in SYN_ERROR_FLAGS), len(host_base)),
             "dst_host_srv_serror_rate": rate(host_srv_syn, len(host_srv)),
             "dst_host_rerror_rate": rate(sum(1 for h in host_base if h["flag"] == "REJ"), len(host_base)),
