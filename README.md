@@ -79,3 +79,29 @@ Rebuild the exe after a code change:
 ```
 
 Run the app from source: `.venv\Scripts\python.exe desktop_app.py`
+
+## Web dashboard (new dark SOC front end)
+`web_dashboard/` is a second front end for the same engine. The Tkinter app
+stays as a backup. The backend uses only the Python standard library
+(`http.server` and `sqlite3`). The front end is plain HTML, CSS and JavaScript
+with no CDN, so it works offline. It reads `output/alerts.db` in read-only
+mode and `output/live_alerts.db` for live alerts.
+
+Run it from the project folder:
+
+```
+.venv\Scripts\python.exe web_dashboard\server.py
+```
+
+Then open <http://127.0.0.1:8765> in a browser. The server prints the URL when
+it starts. Press Ctrl+C to stop it.
+
+Screens: Overview, Alerts, Live Capture, Incidents, Predict. See
+`web_dashboard/README.md` for details, including the administrator and
+Npcap note for Live Capture.
+
+Desktop window: `IDSConsole.exe` (built from `web_dashboard/desktop.py`)
+opens the same dashboard in a native window with no browser. The Tkinter
+`IDSApp.exe` is not changed and stays as a backup. Run `IDSConsole.exe` as
+administrator for Live Capture. The build command is in
+`web_dashboard/README.md`.

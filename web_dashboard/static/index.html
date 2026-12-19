@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IDS Console — Security Operations</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l7 3v5c0 4.4-2.9 8.2-7 9.5C7.9 19.2 5 15.4 5 11V6l7-3z"/>
+            <path d="M9.5 12l1.8 1.8 3.4-3.6"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">IDS Console</div>
+          <div class="brand-sub">Security Operations</div>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Screens">
+        <div class="nav-label">Monitor</div>
+        <button class="nav-item active" data-screen="overview">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          <span>Overview</span>
+        </button>
+        <button class="nav-item" data-screen="alerts">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4a5 5 0 0 1 5 5v3.6l1.5 2.9H5.5L7 12.6V9a5 5 0 0 1 5-5z"/><path d="M10 19a2 2 0 0 0 4 0"/></svg>
+          <span>Alerts</span>
+        </button>
+        <button class="nav-item" data-screen="live">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
+          <span>Live Capture</span>
+        </button>
+        <button class="nav-item" data-screen="incidents">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 16H3L12 3z"/><path d="M12 9v4"/><circle cx="12" cy="16.5" r=".6" fill="currentColor"/></svg>
+          <span>Incidents</span>
+        </button>
+        <button class="nav-item" data-screen="predict">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5"/><path d="M4 19h16"/><path d="M8 15l3-4 3 2 4-6"/></svg>
+          <span>Predict</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="status-dot"></div>
+        <div>
+          <div class="foot-title">Local engine</div>
+          <div class="foot-sub">Read-only saved data</div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">Overview</h1>
+          <p id="page-sub">Saved alert data from output/alerts.db</p>
+        </div>
+        <div class="topbar-right">
+          <span class="chip" id="window-chip">—</span>
+          <button class="btn" id="refresh-btn" title="Reload data">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>
+            Refresh
+          </button>
+        </div>
+      </header>
+
+      <div id="screen-overview" class="screen active">
+        <section class="kpi-grid" id="kpi-grid"></section>
+
+        <section class="chart-grid">
+          <article class="card chart-card wide">
+            <div class="card-head">
+              <h2>Alerts over time</h2>
+              <span class="card-note" id="timeline-note"></span>
+            </div>
+            <div id="timeline-chart" class="chart-body"></div>
+          </article>
+          <article class="card chart-card">
+            <div class="card-head">
+              <h2>Severity distribution</h2>
+            </div>
+            <div id="severity-chart" class="chart-body"></div>
+          </article>
+          <article class="card chart-card">
+            <div class="card-head">
+              <h2>Kill-chain stages</h2>
+            </div>
+            <div id="stage-chart" class="chart-body"></div>
+          </article>
+        </section>
+
+        <section class="card table-card">
+          <div class="card-head">
+            <h2>Latest alerts</h2>
+            <span class="card-note">output/alerts.db</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th><th>Time</th><th>Source</th><th>Target</th>
+                  <th>Proto</th><th>Service</th><th>Stage</th><th>Severity</th><th class="num">Score</th>
+                </tr>
+              </thead>
+              <tbody id="latest-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <div id="screen-alerts" class="screen">
+        <section class="card filter-card">
+          <form id="alert-filters" class="filter-bar">
+            <label class="field">
+              <span>Severity</span>
+              <select id="f-severity" name="severity"><option value="Any">Any</option></select>
+            </label>
+            <label class="field">
+              <span>Attack type</span>
+              <select id="f-stage" name="stage"><option value="Any">Any</option></select>
+            </label>
+            <label class="field grow">
+              <span>Search (source, target, service)</span>
+              <input id="f-search" name="q" type="search" placeholder="e.g. 10.0.0.19 or http" autocomplete="off">
+            </label>
+            <div class="filter-actions">
+              <button type="submit" class="btn btn-accent">Apply</button>
+              <button type="button" class="btn" id="f-reset">Reset</button>
+            </div>
+          </form>
+        </section>
+
+        <div class="alerts-layout">
+          <div class="alerts-main">
+            <section class="card table-card alerts-table-card">
+              <div class="card-head">
+                <h2>IDS alert stream</h2>
+                <span class="card-note" id="alerts-count">—</span>
+              </div>
+              <div class="table-wrap alerts-scroll">
+                <table class="data-table alerts-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th><th>Time</th><th>Source</th><th>Target</th>
+                      <th>Proto</th><th>Service</th><th>Flag</th><th>Stage</th>
+                      <th>Severity</th><th class="num">Score</th>
+                    </tr>
+                  </thead>
+                  <tbody id="alerts-body"></tbody>
+                </table>
+              </div>
+            </section>
+            <div class="pager">
+              <button class="btn" id="alerts-prev">Previous</button>
+              <span class="pager-label" id="alerts-page-label">Page 1 of 1</span>
+              <button class="btn" id="alerts-next">Next</button>
+            </div>
+          </div>
+
+          <aside class="card detail-panel" id="alert-detail">
+            <div class="detail-head">
+              <h2>Alert detail</h2>
+              <span class="badge sev-info" id="detail-badge">—</span>
+            </div>
+            <div class="detail-score">
+              <span id="detail-score-label">SCORE —</span>
+              <div class="score-track"><div class="score-fill" id="detail-score-fill"></div></div>
+            </div>
+            <dl class="detail-list" id="detail-list">
+              <div><dt>Alert ID / Timestamp</dt><dd>Select a row</dd></div>
+            </dl>
+          </aside>
+        </div>
+      </div>
+      <div id="screen-live" class="screen">
+        <section class="card live-notice" id="live-notice" hidden>
+          <div class="notice-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 16H3L12 3z"/><path d="M12 9v4"/><circle cx="12" cy="16.5" r=".6" fill="currentColor"/></svg>
+            <strong>Live capture is not ready</strong>
+          </div>
+          <p id="live-notice-text"></p>
+          <pre class="notice-code" id="live-notice-help"></pre>
+        </section>
+
+        <section class="card live-control">
+          <div class="live-control-row">
+            <label class="field grow">
+              <span>Network interface</span>
+              <select id="live-iface"><option value="">Default card</option></select>
+            </label>
+            <div class="live-buttons">
+              <button type="button" class="btn btn-accent" id="live-start">Start capture</button>
+              <button type="button" class="btn btn-stop" id="live-stop" disabled>Stop capture</button>
+            </div>
+            <div class="live-state" id="live-state">Checking capture engine…</div>
+          </div>
+          <p class="live-rule">A flow with score 0.70 or more counts and saves as an attack. Scores from 0.50 to 0.70 stay in the stream as suspicious and are not saved. Identical attacks in one minute are counted as suppressed.</p>
+        </section>
+
+        <section class="live-counters">
+          <article class="card live-counter" style="--kpi-color:#22d3ee">
+            <div class="kpi-label">Packets</div>
+            <div class="live-counter-value" id="live-packets">0</div>
+            <div class="kpi-note">this session</div>
+          </article>
+          <article class="card live-counter" style="--kpi-color:#8b5cf6">
+            <div class="kpi-label">Flows</div>
+            <div class="live-counter-value" id="live-flows">0</div>
+            <div class="kpi-note">this session</div>
+          </article>
+          <article class="card live-counter" style="--kpi-color:#10b981">
+            <div class="kpi-label">Normal</div>
+            <div class="live-counter-value" id="live-normal">0</div>
+            <div class="kpi-note">this session</div>
+          </article>
+          <article class="card live-counter" style="--kpi-color:#f59e0b">
+            <div class="kpi-label">Suspicious</div>
+            <div class="live-counter-value" id="live-suspicious">0</div>
+            <div class="kpi-note">score 0.50 to 0.70</div>
+          </article>
+          <article class="card live-counter" style="--kpi-color:#ef4444">
+            <div class="kpi-label">Attacks</div>
+            <div class="live-counter-value" id="live-attacks">0</div>
+            <div class="kpi-note" id="live-attacks-note">saved in live_alerts.db</div>
+          </article>
+          <article class="card live-counter" style="--kpi-color:#94a3b8">
+            <div class="kpi-label">Suppressed</div>
+            <div class="live-counter-value" id="live-suppressed">0</div>
+            <div class="kpi-note">repeat attacks</div>
+          </article>
+        </section>
+
+        <section class="card table-card live-table-card">
+          <div class="card-head">
+            <h2>Live flow stream</h2>
+            <span class="card-note" id="live-note">—</span>
+          </div>
+          <div class="table-wrap alerts-scroll live-scroll">
+            <table class="data-table alerts-table live-table">
+              <thead>
+                <tr>
+                  <th>Time</th><th>Source</th><th>Target</th><th>Proto</th>
+                  <th>Service</th><th>Flag</th><th>Label</th><th class="num">Score</th>
+                </tr>
+              </thead>
+              <tbody id="live-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+      <div id="screen-incidents" class="screen">
+        <div class="alerts-layout">
+          <div class="alerts-main">
+            <section class="card table-card alerts-table-card">
+              <div class="card-head">
+                <h2>Correlated incidents</h2>
+                <span class="card-note" id="incidents-count">—</span>
+              </div>
+              <div class="table-wrap alerts-scroll">
+                <table class="data-table alerts-table incidents-table">
+                  <thead>
+                    <tr>
+                      <th>#</th><th>Alert time</th><th>Source</th><th>Target</th>
+                      <th>Stage</th><th>Severity</th><th>Sample</th>
+                      <th class="num">P(malware)</th><th class="num">Risk</th>
+                    </tr>
+                  </thead>
+                  <tbody id="incidents-body"></tbody>
+                </table>
+              </div>
+            </section>
+            <div class="pager">
+              <button class="btn" id="incidents-prev">Previous</button>
+              <span class="pager-label" id="incidents-page-label">Page 1 of 1</span>
+              <button class="btn" id="incidents-next">Next</button>
+            </div>
+          </div>
+
+          <aside class="card detail-panel" id="incident-detail">
+            <div class="detail-head">
+              <h2>Incident detail</h2>
+              <span class="badge sev-info" id="incident-badge">—</span>
+            </div>
+            <div class="detail-score">
+              <span id="incident-risk-label">RISK —</span>
+              <div class="score-track"><div class="score-fill" id="incident-risk-fill"></div></div>
+            </div>
+            <dl class="detail-list" id="incident-detail-list">
+              <div><dt>Incident</dt><dd>Select a row</dd></div>
+            </dl>
+          </aside>
+        </div>
+      </div>
+
+      <div id="screen-predict" class="screen">
+        <section class="card filter-card">
+          <form id="predict-form" class="filter-bar">
+            <label class="field grow">
+              <span>CSV file with the 41 NSL-KDD feature columns</span>
+              <input id="predict-file" type="file" accept=".csv,text/csv" autocomplete="off">
+            </label>
+            <div class="filter-actions">
+              <button type="submit" class="btn btn-accent" id="predict-run">Score CSV</button>
+              <button type="button" class="btn" id="predict-clear">Clear</button>
+            </div>
+          </form>
+          <p class="live-rule">Limit: 2 MB and 1,000 rows. The file is scored in memory with output/ids_binary.joblib and is not saved. The header must hold the 41 NSL-KDD feature names, for example duration, protocol_type, service, flag, src_bytes ... dst_host_srv_rerror_rate. Missing columns are listed and block scoring. Extra columns are ignored and listed.</p>
+          <div class="predict-status" id="predict-status">No file selected.</div>
+          <div class="predict-error" id="predict-error" hidden></div>
+        </section>
+
+        <section class="live-counters predict-counters">
+          <article class="card live-counter" style="--kpi-color:#22d3ee">
+            <div class="kpi-label">Rows scored</div>
+            <div class="live-counter-value" id="predict-rows">0</div>
+            <div class="kpi-note">input CSV</div>
+          </article>
+          <article class="card live-counter" style="--kpi-color:#ef4444">
+            <div class="kpi-label">Predicted attacks</div>
+            <div class="live-counter-value" id="predict-attacks">0</div>
+            <div class="kpi-note">binary model</div>
+          </article>
+          <article class="card live-counter" style="--kpi-color:#10b981">
+            <div class="kpi-label">Normal</div>
+            <div class="live-counter-value" id="predict-normal">0</div>
+            <div class="kpi-note">binary model</div>
+          </article>
+          <article class="card live-counter" style="--kpi-color:#8b5cf6">
+            <div class="kpi-label">Mean attack score</div>
+            <div class="live-counter-value" id="predict-mean">0.0000</div>
+            <div class="kpi-note">0.00 to 1.00</div>
+          </article>
+        </section>
+
+        <section class="card table-card live-table-card">
+          <div class="card-head">
+            <h2>Scored CSV rows</h2>
+            <span class="card-note" id="predict-note">—</span>
+          </div>
+          <div class="table-wrap alerts-scroll live-scroll">
+            <table class="data-table alerts-table live-table predict-table">
+              <thead>
+                <tr>
+                  <th>Row</th><th>Prediction</th><th class="num">Score</th>
+                  <th>Severity</th><th>Protocol</th><th>Service</th><th>Flag</th>
+                </tr>
+              </thead>
+              <tbody id="predict-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

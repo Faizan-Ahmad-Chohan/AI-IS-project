@@ -102,3 +102,10 @@ AI experiments (macro F1):
 | RF multi (tuned) | 0.4906 |
 | RF multi (top 20) | 0.4758 |
 | Isolation Forest | 0.8385 |
+
+## Live capture false positives: marginal scores no longer saved as attacks
+- Field case: a program retrying HTTPS to one Cloudflare address produced 199 saved "DoS, medium" live alerts, all flag S0 with scores 0.51-0.64. Live mode saved every flow over the model's built-in 0.50 cut.
+- `live_capture.py`: live alerts now need score >= 0.70 (`LIVE_ALERT_THRESHOLD`, also where severity becomes high). Flows scoring 0.50-0.70 are labelled `suspicious`: visible in the stream, counted separately, not saved to `live_alerts.db`.
+- A marginal flow still escalates to `attack` when the pattern is hostile: >= 10 distinct destination ports on one host, or >= 10 distinct sources hitting one host/port, inside 10 s. A retrying program hits one port on one host, so it stays suspicious; a port scan still alerts.
+- Identical alert flows (same source, destination, port, service, flag) inside 60 s collapse to one saved alert; repeats count as `suppressed`.
+- Checked with the real binary model on simulated flows: normal HTTPS x5 -> 5 normal; S0 HTTPS retries x20 (scores ~0.59) -> 0 attacks, 20 suspicious; port scan x40 -> 31 attacks, 9 suspicious. `tests/test_live_capture.py`: 8 passed. `py_compile` OK for `live_capture.py` and `desktop_app.py`.

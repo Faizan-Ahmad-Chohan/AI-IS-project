@@ -1,0 +1,682 @@
+diff --git a/desktop_app.py b/desktop_app.py
+index 57f387b..91f41f7 100644
+--- a/desktop_app.py
++++ b/desktop_app.py
+@@ -40,24 +40,24 @@ PER_PAGE = 100
+ PREVIEW_ROWS = 100
+ 
+ # Deep Slate SOC palette inspired by SIEM / NIDS consoles.
+-BG = "#0b111e"
+-SIDEBAR = "#0f172a"
+-TOPBAR = "#111a2e"
+-PANEL = "#151f33"
+-PANEL_HEAD = "#1b2842"
+-PANEL_ALT = "#19253c"
+-PANEL_HOVER = "#21314f"
+-BORDER = "#263552"
+-BORDER_BRIGHT = "#33476b"
++BG = "#090f1a"
++SIDEBAR = "#0c1424"
++TOPBAR = "#0e1729"
++PANEL = "#131e31"
++PANEL_HEAD = "#1a2740"
++PANEL_ALT = "#17243a"
++PANEL_HOVER = "#223354"
++BORDER = "#243550"
++BORDER_BRIGHT = "#38527c"
+ 
+ FG = "#f1f5f9"
+ INK = "#f8fafc"
+-MUTED = "#94a3b8"
+-DIM = "#64748b"
++MUTED = "#a3b3c9"
++DIM = "#7c8da6"
+ 
+-ACCENT = "#38bdf8"
+-ACCENT_DARK = "#0284c7"
+-ACCENT_BG = "#162d47"
++ACCENT = "#22d3ee"
++ACCENT_DARK = "#0891b2"
++ACCENT_BG = "#12324a"
+ EMERALD = "#10b981"
+ EMERALD_SOFT = "#34d399"
+ CRIMSON = "#ef4444"
+@@ -479,18 +479,19 @@ class App(tk.Tk):
+         self.option_add("*TCombobox*Listbox.foreground", FG)
+         self.option_add("*TCombobox*Listbox.selectBackground", ACCENT_DARK)
+         self.option_add("*TCombobox*Listbox.selectForeground", INK)
++        self.option_add("*TCombobox*Listbox.font", ("Segoe UI", 10))
+ 
+         style = ttk.Style(self)
+         style.theme_use("clam")
+-        style.configure(".", background=BG, foreground=FG, font=("Segoe UI", 9))
++        style.configure(".", background=BG, foreground=FG, font=("Segoe UI", 10))
+         style.configure("TFrame", background=BG)
+         style.configure("TLabel", background=BG, foreground=FG)
+ 
+         style.configure(
+             "TButton",
+             background=PANEL_HEAD, foreground=FG,
+-            padding=(11, 5), borderwidth=0, relief="flat",
+-            font=("Segoe UI", 9, "bold"),
++            padding=(14, 7), borderwidth=0, relief="flat",
++            font=("Segoe UI", 10, "bold"),
+         )
+         style.map(
+             "TButton",
+@@ -500,8 +501,8 @@ class App(tk.Tk):
+         style.configure(
+             "Accent.TButton",
+             background=ACCENT_DARK, foreground=INK,
+-            padding=(12, 5), borderwidth=0, relief="flat",
+-            font=("Segoe UI", 9, "bold"),
++            padding=(16, 7), borderwidth=0, relief="flat",
++            font=("Segoe UI", 10, "bold"),
+         )
+         style.map(
+             "Accent.TButton",
+@@ -511,8 +512,8 @@ class App(tk.Tk):
+         style.configure(
+             "LiveGo.TButton",
+             background="#059669", foreground=INK,
+-            padding=(13, 5), borderwidth=0, relief="flat",
+-            font=("Segoe UI", 9, "bold"),
++            padding=(16, 7), borderwidth=0, relief="flat",
++            font=("Segoe UI", 10, "bold"),
+         )
+         style.map(
+             "LiveGo.TButton",
+@@ -522,8 +523,8 @@ class App(tk.Tk):
+         style.configure(
+             "Signal.TButton",
+             background="#dc2626", foreground=INK,
+-            padding=(11, 5), borderwidth=0, relief="flat",
+-            font=("Segoe UI", 9, "bold"),
++            padding=(14, 7), borderwidth=0, relief="flat",
++            font=("Segoe UI", 10, "bold"),
+         )
+         style.map(
+             "Signal.TButton",
+@@ -534,7 +535,7 @@ class App(tk.Tk):
+             "TCombobox",
+             fieldbackground=PANEL_HEAD, background=PANEL_HEAD,
+             foreground=FG, arrowcolor=ACCENT, bordercolor=BORDER,
+-            lightcolor=BORDER, darkcolor=BORDER, padding=4,
++            lightcolor=BORDER, darkcolor=BORDER, padding=(8, 5),
+         )
+         style.map(
+             "TCombobox",
+@@ -545,29 +546,29 @@ class App(tk.Tk):
+             "TEntry",
+             fieldbackground=PANEL_HEAD, foreground=FG,
+             insertcolor=ACCENT, bordercolor=BORDER,
+-            lightcolor=BORDER, darkcolor=BORDER, padding=4,
++            lightcolor=BORDER, darkcolor=BORDER, padding=(8, 5),
+         )
+         # Strip clam's bright outer Treeview border so tables sit cleanly inside SOC cards.
+         style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+         style.configure(
+             "Treeview",
+             background=PANEL, fieldbackground=PANEL, foreground=FG,
+-            rowheight=25, borderwidth=0, relief="flat",
+-            font=("Segoe UI", 9),
++            rowheight=31, borderwidth=0, relief="flat",
++            font=("Segoe UI", 10),
+         )
+         style.configure(
+             "Treeview.Heading",
+             background=PANEL_HEAD, foreground=MUTED,
+-            font=(self.head_family, 9, "bold"),
+-            borderwidth=0, relief="flat", padding=(8, 6),
++            font=(self.head_family, 10, "bold"),
++            borderwidth=0, relief="flat", padding=(10, 9),
+         )
+         style.map("Treeview.Heading", background=[("active", PANEL_HOVER)], foreground=[("active", INK)])
+-        style.map("Treeview", background=[("selected", "#1d4ed8")], foreground=[("selected", "#ffffff")])
++        style.map("Treeview", background=[("selected", "#155e75")], foreground=[("selected", "#ffffff")])
+         style.configure(
+             "Vertical.TScrollbar",
+-            background="#263552", troughcolor=PANEL,
++            background="#2b4066", troughcolor=PANEL, width=13,
+             arrowcolor=MUTED, bordercolor=PANEL,
+-            darkcolor="#263552", lightcolor="#263552", relief="flat",
++            darkcolor="#2b4066", lightcolor="#2b4066", relief="flat",
+         )
+         style.map("Vertical.TScrollbar", background=[("active", BORDER_BRIGHT)])
+ 
+@@ -577,12 +578,13 @@ class App(tk.Tk):
+         inner = tk.Frame(outer, bg=PANEL)
+         inner.pack(fill="both", expand=True, padx=1, pady=1)
+         if title is not None:
+-            head = tk.Frame(inner, bg=PANEL_HEAD, height=30)
++            head = tk.Frame(inner, bg=PANEL_HEAD, height=38)
+             head.pack(fill="x")
+             head.pack_propagate(False)
++            tk.Frame(head, bg=ACCENT, width=3).pack(side="left", fill="y")
+             tk.Label(
+-                head, text=title.upper(), bg=PANEL_HEAD, fg=MUTED,
+-                font=(self.head_family, 9, "bold"), padx=11,
++                head, text=title.upper(), bg=PANEL_HEAD, fg=FG,
++                font=(self.head_family, 10, "bold"), padx=13,
+             ).pack(side="left", fill="y")
+             if right_widget_fn is not None:
+                 right_widget_fn(head)
+@@ -615,25 +617,25 @@ class App(tk.Tk):
+         inner.pack(fill="both", expand=True, padx=1, pady=1)
+ 
+         # Thin top accent bar for visual distinction
+-        tk.Frame(inner, bg=accent_hex, height=2).pack(fill="x")
++        tk.Frame(inner, bg=accent_hex, height=3).pack(fill="x")
+ 
+         row = tk.Frame(inner, bg=PANEL)
+-        row.pack(fill="both", expand=True, padx=11, pady=8)
++        row.pack(fill="both", expand=True, padx=15, pady=13)
+ 
+-        icon = make_kpi_badge(icon_kind, badge_bg, size=38)
++        icon = make_kpi_badge(icon_kind, badge_bg, size=46)
+         self._img_refs.append(icon)
+-        tk.Label(row, image=icon, bg=PANEL, bd=0).pack(side="left", padx=(0, 10))
++        tk.Label(row, image=icon, bg=PANEL, bd=0).pack(side="left", padx=(0, 13))
+ 
+         text_col = tk.Frame(row, bg=PANEL)
+         text_col.pack(side="left", fill="both", expand=True)
+         tk.Label(text_col, text=label.upper(), bg=PANEL, fg=MUTED,
+-                 font=(self.head_family, 8, "bold"), anchor="w").pack(anchor="w")
++                 font=(self.head_family, 9, "bold"), anchor="w").pack(anchor="w", pady=(1, 2))
+         value = tk.Label(text_col, text="—", bg=PANEL, fg=INK,
+-                         font=(self.head_family, 18, "bold"), anchor="w")
++                         font=(self.head_family, 23, "bold"), anchor="w")
+         value.pack(anchor="w")
+         note = tk.Label(text_col, text="", bg=PANEL, fg=DIM,
+-                        font=("Segoe UI", 8), anchor="w")
+-        note.pack(anchor="w")
++                        font=("Segoe UI", 10), anchor="w")
++        note.pack(anchor="w", pady=(2, 0))
+ 
+         outer.value = value  # type: ignore[attr-defined]
+         outer.note = note  # type: ignore[attr-defined]
+@@ -641,35 +643,35 @@ class App(tk.Tk):
+ 
+     # ---------- header & navigation ----------
+     def _build_header(self) -> None:
+-        head = tk.Frame(self, bg=TOPBAR, height=58)
++        head = tk.Frame(self, bg=TOPBAR, height=70)
+         head.pack(fill="x")
+         head.pack_propagate(False)
+ 
+         left = tk.Frame(head, bg=TOPBAR)
+-        left.pack(side="left", padx=(16, 0), pady=8)
++        left.pack(side="left", padx=(20, 0), pady=10)
+ 
+-        shield = make_shield_icon(34)
++        shield = make_shield_icon(40)
+         self._img_refs.append(shield)
+         tk.Label(left, image=shield, bg=TOPBAR, bd=0).pack(side="left", padx=(0, 10))
+ 
+         titles = tk.Frame(left, bg=TOPBAR)
+         titles.pack(side="left")
+         tk.Label(titles, text="IDS CONSOLE", bg=TOPBAR, fg=INK,
+-                 font=(self.head_family, 14, "bold")).pack(anchor="w")
++                 font=(self.head_family, 16, "bold")).pack(anchor="w")
+         tk.Label(titles, text="NSL-KDD · RANDOM FOREST · KILL-CHAIN TELEMETRY",
+-                 bg=TOPBAR, fg=MUTED, font=(self.mono_family, 8)).pack(anchor="w")
++                 bg=TOPBAR, fg=MUTED, font=(self.mono_family, 10)).pack(anchor="w")
+ 
+         right = tk.Frame(head, bg=TOPBAR)
+-        right.pack(side="right", padx=(0, 18))
++        right.pack(side="right", padx=(0, 20))
+ 
+         # Status pills on the right (SolarWinds SEM / Darktrace style)
+         self.hdr_live_pill = tk.Frame(right, bg="#16253b", cursor="hand2")
+         self.hdr_live_pill.pack(side="right", padx=(8, 0))
+         self.hdr_live_dot = tk.Label(self.hdr_live_pill, text="●", bg="#16253b", fg=DIM,
+-                                     font=("Segoe UI", 9), padx=6)
++                                     font=("Segoe UI", 10), padx=8)
+         self.hdr_live_dot.pack(side="left")
+         self.hdr_live_txt = tk.Label(self.hdr_live_pill, text="CAPTURE STANDBY", bg="#16253b",
+-                                     fg=MUTED, font=(self.head_family, 8, "bold"), padx=6, pady=5)
++                                     fg=MUTED, font=(self.head_family, 9, "bold"), padx=7, pady=7)
+         self.hdr_live_txt.pack(side="left", padx=(0, 6))
+         for w in (self.hdr_live_pill, self.hdr_live_dot, self.hdr_live_txt):
+             w.bind("<Button-1>", lambda _e: self._show_tab("live"))
+@@ -678,7 +680,7 @@ class App(tk.Tk):
+         model_pill.pack(side="right")
+         tk.Label(
+             model_pill, text="MODELS: RF BINARY · MULTI · MALWARE", bg="#172338", fg=ACCENT,
+-            font=(self.mono_family, 8, "bold"), padx=10, pady=5,
++            font=(self.mono_family, 10, "bold"), padx=12, pady=7,
+         ).pack()
+ 
+         tk.Frame(self, bg=BORDER, height=1).pack(fill="x")
+@@ -698,7 +700,7 @@ class App(tk.Tk):
+         shell = tk.Frame(self, bg=BG)
+         shell.pack(fill="both", expand=True)
+ 
+-        rail = tk.Frame(shell, bg=SIDEBAR, width=196)
++        rail = tk.Frame(shell, bg=SIDEBAR, width=220)
+         rail.pack(side="left", fill="y")
+         rail.pack_propagate(False)
+         self._rail = rail
+@@ -707,7 +709,7 @@ class App(tk.Tk):
+         tk.Frame(shell, bg=BORDER, width=1).pack(side="left", fill="y")
+ 
+         body = tk.Frame(shell, bg=BG)
+-        body.pack(side="left", fill="both", expand=True, padx=16, pady=14)
++        body.pack(side="left", fill="both", expand=True, padx=20, pady=18)
+         body.rowconfigure(0, weight=1)
+         body.columnconfigure(0, weight=1)
+ 
+@@ -738,24 +740,24 @@ class App(tk.Tk):
+ 
+         tk.Label(
+             rail, text="WORKSPACE", bg=SIDEBAR, fg=DIM,
+-            font=(self.head_family, 8, "bold"), anchor="w",
+-        ).pack(fill="x", padx=16, pady=(14, 6))
++            font=(self.head_family, 9, "bold"), anchor="w",
++        ).pack(fill="x", padx=18, pady=(18, 8))
+ 
+         for key, title in pages.items():
+-            icon_on = make_nav_icon(key, ACCENT, 16)
+-            icon_off = make_nav_icon(key, MUTED, 16)
++            icon_on = make_nav_icon(key, ACCENT, 19)
++            icon_off = make_nav_icon(key, MUTED, 19)
+             self._img_refs.extend([icon_on, icon_off])
+             self._nav_icons[key] = (icon_on, icon_off)
+ 
+             item = tk.Frame(rail, bg=SIDEBAR, cursor="hand2")
+-            item.pack(fill="x", padx=8, pady=2)
+-            mark = tk.Frame(item, bg=SIDEBAR, width=3)
++            item.pack(fill="x", padx=10, pady=3)
++            mark = tk.Frame(item, bg=SIDEBAR, width=4)
+             mark.pack(side="left", fill="y")
+-            ico = tk.Label(item, image=icon_off, bg=SIDEBAR, padx=8, cursor="hand2")
++            ico = tk.Label(item, image=icon_off, bg=SIDEBAR, padx=10, cursor="hand2")
+             ico.pack(side="left")
+             label = tk.Label(
+                 item, text=title, bg=SIDEBAR, fg=MUTED,
+-                font=("Segoe UI", 10), anchor="w", padx=4, pady=9, cursor="hand2",
++                font=("Segoe UI", 11), anchor="w", padx=5, pady=12, cursor="hand2",
+             )
+             label.pack(side="left", fill="x", expand=True)
+ 
+@@ -767,18 +769,18 @@ class App(tk.Tk):
+ 
+         # Sidebar footer status box
+         foot = tk.Frame(rail, bg=SIDEBAR)
+-        foot.pack(side="bottom", fill="x", padx=12, pady=12)
++        foot.pack(side="bottom", fill="x", padx=14, pady=14)
+         box_border = tk.Frame(foot, bg=BORDER)
+         box_border.pack(fill="x")
+         box = tk.Frame(box_border, bg=PANEL)
+         box.pack(fill="x", padx=1, pady=1)
+         tk.Label(box, text="DATA SOURCES", bg=PANEL, fg=ACCENT,
+-                 font=(self.head_family, 8, "bold"), anchor="w").pack(anchor="w", padx=10, pady=(8, 3))
++                 font=(self.head_family, 9, "bold"), anchor="w").pack(anchor="w", padx=12, pady=(10, 4))
+         tk.Label(box, text="alerts.db (read-only)\nlive_alerts.db (live)",
+-                 bg=PANEL, fg=MUTED, font=(self.mono_family, 8),
+-                 justify="left", anchor="w").pack(anchor="w", padx=10, pady=(0, 8))
++                 bg=PANEL, fg=MUTED, font=(self.mono_family, 10),
++                 justify="left", anchor="w").pack(anchor="w", padx=12, pady=(0, 10))
+         hint = tk.Label(foot, text="F1  Keyboard shortcuts", bg=SIDEBAR, fg=MUTED,
+-                        font=(self.mono_family, 8), anchor="w", cursor="hand2")
++                        font=(self.mono_family, 10), anchor="w", cursor="hand2")
+         hint.pack(fill="x", padx=4, pady=(8, 0))
+         hint.bind("<Button-1>", lambda _e: self._show_shortcuts())
+ 
+@@ -806,7 +808,7 @@ class App(tk.Tk):
+             ico.configure(bg=bg, image=icon_on if on else icon_off)
+             label.configure(
+                 bg=bg, fg=INK if on else MUTED,
+-                font=("Segoe UI", 10, "bold" if on else "normal"),
++                font=("Segoe UI", 11, "bold" if on else "normal"),
+             )
+         self.pages[key].tkraise()
+         if key == "overview":
+@@ -841,30 +843,30 @@ class App(tk.Tk):
+                          action_builder=None, compact: bool = False) -> dict:
+         """Create a SolarWinds SEM-style right-hand Detail Inspector card."""
+         outer, body = self._panel(parent, title=title)
+-        outer.configure(width=300)
++        outer.configure(width=322)
+         outer.pack_propagate(False)
+ 
+         pad = tk.Frame(body, bg=PANEL)
+-        pad.pack(fill="both", expand=True, padx=12, pady=7 if compact else 10)
++        pad.pack(fill="both", expand=True, padx=15, pady=10 if compact else 14)
+ 
+         badge_row = tk.Frame(pad, bg=PANEL)
+         badge_row.pack(fill="x", pady=(0, 6 if compact else 8))
+         badge = tk.Label(
+             badge_row, text="SELECT A ROW", bg=PANEL_HEAD, fg=MUTED,
+-            font=(self.head_family, 8, "bold"), padx=9, pady=3,
++            font=(self.head_family, 9, "bold"), padx=11, pady=5,
+         )
+         badge.pack(side="left")
+         score_txt = tk.Label(
+             badge_row, text="", bg=PANEL, fg=INK,
+-            font=(self.mono_family, 10, "bold"),
++            font=(self.mono_family, 12, "bold"),
+         )
+         score_txt.pack(side="right")
+ 
+         # Visual threat score bar
+-        meter_bg = tk.Frame(pad, bg=PANEL_HEAD, height=6)
++        meter_bg = tk.Frame(pad, bg=PANEL_HEAD, height=8)
+         meter_bg.pack(fill="x", pady=(0, 7 if compact else 10))
+         meter_bg.pack_propagate(False)
+-        meter_fill = tk.Frame(meter_bg, bg=ACCENT, height=6, width=0)
++        meter_fill = tk.Frame(meter_bg, bg=ACCENT, height=8, width=0)
+         meter_fill.place(x=0, y=0, relheight=1.0, relwidth=0.0)
+ 
+         tk.Frame(pad, bg=BORDER, height=1).pack(fill="x", pady=(0, 6 if compact else 8))
+@@ -883,26 +885,26 @@ class App(tk.Tk):
+         if compact:
+             # One line per field, so the extra class and malware fields fit
+             # above the action bar on a short screen.
+-            grid.columnconfigure(0, minsize=112)
++            grid.columnconfigure(0, minsize=118)
+             grid.columnconfigure(1, weight=1)
+             for i, (key, label) in enumerate(fields):
+                 tk.Label(grid, text=label.upper(), bg=PANEL, fg=DIM,
+                          font=(self.head_family, 7, "bold"), anchor="w",
+                          justify="left").grid(row=i, column=0, sticky="w", pady=2)
+                 val = tk.Label(grid, text="—", bg=PANEL, fg=FG,
+-                               font=(self.mono_family, 8),
+-                               anchor="w", justify="left", wraplength=150)
++                               font=(self.mono_family, 10),
++                               anchor="w", justify="left", wraplength=165)
+                 val.grid(row=i, column=1, sticky="w", pady=2)
+                 labels[key] = val
+         else:
+             for key, label in fields:
+                 row = tk.Frame(grid, bg=PANEL)
+-                row.pack(fill="x", pady=3)
++                row.pack(fill="x", pady=5)
+                 tk.Label(row, text=label.upper(), bg=PANEL, fg=DIM,
+                          font=(self.head_family, 7, "bold"), anchor="w").pack(anchor="w")
+                 val = tk.Label(row, text="—", bg=PANEL, fg=FG,
+-                               font=(self.mono_family, 8),
+-                               anchor="w", justify="left", wraplength=260)
++                               font=(self.mono_family, 10),
++                               anchor="w", justify="left", wraplength=282)
+                 val.pack(anchor="w")
+                 labels[key] = val
+ 
+@@ -940,12 +942,12 @@ class App(tk.Tk):
+         for i, card in enumerate(
+             (self.card_alerts, self.card_attacks, self.card_malware, self.card_incidents)
+         ):
+-            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
++            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 14, 0))
+             cards.columnconfigure(i, weight=1)
+ 
+         # Charts row (Suricata + Stealthwatch inspired)
+         charts = ttk.Frame(root)
+-        charts.pack(fill="x", pady=(12, 0))
++        charts.pack(fill="x", pady=(16, 0))
+         charts.columnconfigure(0, weight=18)
+         charts.columnconfigure(1, weight=11)
+         charts.columnconfigure(2, weight=12)
+@@ -972,7 +974,7 @@ class App(tk.Tk):
+ 
+         # Latest alerts table
+         table_wrap = ttk.Frame(root)
+-        table_wrap.pack(fill="both", expand=True, pady=(12, 0))
++        table_wrap.pack(fill="both", expand=True, pady=(16, 0))
+         columns = [
+             ("id", "ID"), ("ts", "Time"), ("src", "Source"), ("dst", "Target"),
+             ("protocol", "Proto"), ("service", "Service"), ("stage", "Stage"),
+@@ -1057,11 +1059,11 @@ class App(tk.Tk):
+         c.create_image(0, 0, anchor="nw", image=photo)
+         c._photo = photo  # type: ignore[attr-defined]
+         if pts_raw:
+-            c.create_text(pad_l - 6, pad_t + 2, text=str(vmax), anchor="e", fill=DIM, font=(self.mono_family, 7))
+-            c.create_text(pad_l - 6, pad_t + gh, text="0", anchor="e", fill=DIM, font=(self.mono_family, 7))
+-            c.create_text(w - pad_r, 8, text=peak_text, anchor="ne", fill=EMERALD_SOFT, font=(self.mono_family, 8, "bold"))
+-            c.create_text(pad_l, h - 6, text=first_t, anchor="sw", fill=DIM, font=(self.mono_family, 7))
+-            c.create_text(w - pad_r, h - 6, text=last_t, anchor="se", fill=DIM, font=(self.mono_family, 7))
++            c.create_text(pad_l - 6, pad_t + 2, text=str(vmax), anchor="e", fill=DIM, font=(self.mono_family, 10))
++            c.create_text(pad_l - 6, pad_t + gh, text="0", anchor="e", fill=DIM, font=(self.mono_family, 10))
++            c.create_text(w - pad_r, 8, text=peak_text, anchor="ne", fill=EMERALD_SOFT, font=(self.mono_family, 10, "bold"))
++            c.create_text(pad_l, h - 6, text=first_t, anchor="sw", fill=DIM, font=(self.mono_family, 10))
++            c.create_text(w - pad_r, h - 6, text=last_t, anchor="se", fill=DIM, font=(self.mono_family, 10))
+ 
+     def _draw_donut(self) -> None:
+         c = self.donut_canvas
+@@ -1099,7 +1101,7 @@ class App(tk.Tk):
+         c._photo = photo  # type: ignore[attr-defined]
+ 
+         cx1, cy1 = cx / s, cy / s
+-        c.create_text(cx1, cy1 - 6, text=f"{total:,}", fill=INK, font=(self.head_family, 11, "bold"))
++        c.create_text(cx1, cy1 - 6, text=f"{total:,}", fill=INK, font=(self.head_family, 13, "bold"))
+         c.create_text(cx1, cy1 + 9, text="ALERTS", fill=DIM, font=(self.head_family, 7, "bold"))
+ 
+         leg_x = int(w * 0.56)
+@@ -1109,8 +1111,8 @@ class App(tk.Tk):
+             y = top_y + i * row_h
+             col = SEV_COLOR.get(item["label"].lower(), ACCENT)
+             c.create_rectangle(leg_x, y - 4, leg_x + 8, y + 4, fill=col, outline="")
+-            c.create_text(leg_x + 14, y, text=str(item["label"]), anchor="w", fill=FG, font=("Segoe UI", 8))
+-            c.create_text(w - 14, y, text=f"{item['count']:,}", anchor="e", fill=MUTED, font=(self.mono_family, 8))
++            c.create_text(leg_x + 14, y, text=str(item["label"]), anchor="w", fill=FG, font=("Segoe UI", 10))
++            c.create_text(w - 14, y, text=f"{item['count']:,}", anchor="e", fill=MUTED, font=(self.mono_family, 10))
+ 
+     def _draw_stage_bars(self) -> None:
+         c = self.stage_canvas
+@@ -1145,8 +1147,8 @@ class App(tk.Tk):
+ 
+         for i, item in enumerate(items):
+             y_txt = 12 + i * row_step + 6
+-            c.create_text(pad_x, y_txt, text=str(item["label"]), anchor="w", fill=FG, font=("Segoe UI", 8))
+-            c.create_text(w - pad_x, y_txt, text=f"{item['count']:,}", anchor="e", fill=MUTED, font=(self.mono_family, 8))
++            c.create_text(pad_x, y_txt, text=str(item["label"]), anchor="w", fill=FG, font=("Segoe UI", 10))
++            c.create_text(w - pad_x, y_txt, text=f"{item['count']:,}", anchor="e", fill=MUTED, font=(self.mono_family, 10))
+ 
+     def load_overview(self) -> None:
+         if not DB_PATH.exists():
+@@ -1217,19 +1219,19 @@ class App(tk.Tk):
+         f_outer, f_body = self._panel(root, title="Alert log filter")
+         f_outer.pack(fill="x", pady=(0, 10))
+         bar = tk.Frame(f_body, bg=PANEL)
+-        bar.pack(fill="x", padx=12, pady=9)
++        bar.pack(fill="x", padx=15, pady=12)
+ 
+-        tk.Label(bar, text="Severity", bg=PANEL, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
++        tk.Label(bar, text="Severity", bg=PANEL, fg=MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(0, 6))
+         self.f_severity = ttk.Combobox(bar, width=10, state="readonly", values=["Any"])
+         self.f_severity.set("Any")
+         self.f_severity.pack(side="left", padx=(0, 12))
+ 
+-        tk.Label(bar, text="Stage", bg=PANEL, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
++        tk.Label(bar, text="Stage", bg=PANEL, fg=MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(0, 6))
+         self.f_stage = ttk.Combobox(bar, width=16, state="readonly", values=["Any"])
+         self.f_stage.set("Any")
+         self.f_stage.pack(side="left", padx=(0, 12))
+ 
+-        tk.Label(bar, text="Search", bg=PANEL, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
++        tk.Label(bar, text="Search", bg=PANEL, fg=MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(0, 6))
+         self.f_search = ttk.Entry(bar, width=22)
+         self.f_search.pack(side="left", padx=(0, 10))
+         self.f_search.bind("<Return>", lambda _e: self.load_alerts(1))
+@@ -1255,7 +1257,7 @@ class App(tk.Tk):
+                 ("prediction", "Model Verdict"),
+             ],
+         )
+-        self.alert_inspector["outer"].pack(side="right", fill="y", padx=(12, 0))
++        self.alert_inspector["outer"].pack(side="right", fill="y", padx=(16, 0))
+ 
+         left = tk.Frame(split, bg=BG)
+         left.pack(side="left", fill="both", expand=True)
+@@ -1263,7 +1265,7 @@ class App(tk.Tk):
+         def build_alerts_count(head: tk.Frame) -> None:
+             self.alerts_count = tk.Label(
+                 head, text="", bg=PANEL_HEAD, fg=ACCENT,
+-                font=(self.mono_family, 8, "bold"), padx=11,
++                font=(self.mono_family, 9, "bold"), padx=12,
+             )
+             self.alerts_count.pack(side="right", fill="y")
+ 
+@@ -1285,10 +1287,10 @@ class App(tk.Tk):
+         tree_panel.pack(fill="both", expand=True)
+ 
+         pager = tk.Frame(left, bg=BG)
+-        pager.pack(fill="x", pady=(8, 0))
++        pager.pack(fill="x", pady=(11, 0))
+         self.btn_prev = ttk.Button(pager, text="Previous", command=lambda: self.load_alerts(self.page - 1))
+         self.btn_prev.pack(side="left")
+-        self.page_label = tk.Label(pager, text="", bg=BG, fg=MUTED, font=(self.mono_family, 9))
++        self.page_label = tk.Label(pager, text="", bg=BG, fg=MUTED, font=(self.mono_family, 10))
+         self.page_label.pack(side="left", padx=12)
+         self.btn_next = ttk.Button(pager, text="Next", command=lambda: self.load_alerts(self.page + 1))
+         self.btn_next.pack(side="left")
+@@ -1400,10 +1402,10 @@ class App(tk.Tk):
+             b_row,
+             text="Correlated incidents pair an IDS network alert with a TUANDROMD malware verdict. "
+                  "Risk score combines alert severity and malware probability.",
+-            bg=PANEL, fg=MUTED, font=("Segoe UI", 9),
++            bg=PANEL, fg=MUTED, font=("Segoe UI", 10),
+         ).pack(side="left")
+         self.inc_count_lbl = tk.Label(b_row, text="", bg=PANEL, fg=EMERALD_SOFT,
+-                                      font=(self.mono_family, 9, "bold"))
++                                      font=(self.mono_family, 10, "bold"))
+         self.inc_count_lbl.pack(side="right")
+ 
+         split = tk.Frame(root, bg=BG)
+@@ -1421,7 +1423,7 @@ class App(tk.Tk):
+                 ("note", "Correlation Note"),
+             ],
+         )
+-        self.incident_inspector["outer"].pack(side="right", fill="y", padx=(12, 0))
++        self.incident_inspector["outer"].pack(side="right", fill="y", padx=(16, 0))
+ 
+         left = tk.Frame(split, bg=BG)
+         left.pack(side="left", fill="both", expand=True)
+@@ -1509,14 +1511,14 @@ class App(tk.Tk):
+         top_outer, top_body = self._panel(root, title="Batch CSV inference")
+         top_outer.pack(fill="x", pady=(0, 12))
+         bar = tk.Frame(top_body, bg=PANEL)
+-        bar.pack(fill="x", padx=12, pady=10)
++        bar.pack(fill="x", padx=15, pady=13)
+ 
+         self.predict_button = ttk.Button(
+             bar, text="Choose CSV and predict…", style="Accent.TButton", command=self.run_predict
+         )
+         self.predict_button.pack(side="left")
+         self.predict_status = tk.Label(bar, text="No file selected. Needs 41 NSL-KDD feature columns.",
+-                                       bg=PANEL, fg=MUTED, font=("Segoe UI", 9))
++                                       bg=PANEL, fg=MUTED, font=("Segoe UI", 10))
+         self.predict_status.pack(side="left", padx=14)
+ 
+         self.summary = ttk.Frame(root)
+@@ -1538,7 +1540,7 @@ class App(tk.Tk):
+                 ("bytes", "Bytes (Src / Dst)"),
+             ],
+         )
+-        self.predict_inspector["outer"].pack(side="right", fill="y", padx=(12, 0))
++        self.predict_inspector["outer"].pack(side="right", fill="y", padx=(16, 0))
+ 
+         left = tk.Frame(split, bg=BG)
+         left.pack(side="left", fill="both", expand=True)
+@@ -1571,7 +1573,7 @@ class App(tk.Tk):
+             card = self._kpi_card(self.summary, label, icon_kind, badge_bg, accent_hex)
+             card.value.config(text=text)
+             card.note.config(text=note)
+-            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
++            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 14, 0))
+             self.summary.columnconfigure(i, weight=1)
+ 
+     def _get_model(self):
+@@ -1767,9 +1769,9 @@ class App(tk.Tk):
+         ctrl_outer, ctrl_body = self._panel(root, title="Live capture settings")
+         ctrl_outer.pack(fill="x", pady=(0, 8))
+         bar = tk.Frame(ctrl_body, bg=PANEL)
+-        bar.pack(fill="x", padx=12, pady=8)
++        bar.pack(fill="x", padx=15, pady=11)
+ 
+-        tk.Label(bar, text="Network card", bg=PANEL, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 8))
++        tk.Label(bar, text="Network card", bg=PANEL, fg=MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(0, 8))
+         self.live_iface = ttk.Combobox(bar, width=42, state="readonly", values=["Default card"])
+         self.live_iface.set("Default card")
+         self.live_iface.pack(side="left", padx=(0, 12))
+@@ -1778,7 +1780,7 @@ class App(tk.Tk):
+             bar, text="Start capture", style="LiveGo.TButton", command=self.toggle_live
+         )
+         self.live_button.pack(side="left", padx=(0, 12))
+-        self.live_state = tk.Label(bar, text="", bg=PANEL, fg=MUTED, font=(self.mono_family, 9))
++        self.live_state = tk.Label(bar, text="", bg=PANEL, fg=MUTED, font=(self.mono_family, 10))
+         self.live_state.pack(side="left")
+ 
+         self.live_help_box = ttk.Frame(root)
+@@ -1786,7 +1788,7 @@ class App(tk.Tk):
+         help_outer.pack(fill="x")
+         help_text = tk.Text(
+             help_body, height=8, bg=PANEL, fg=MUTED, relief="flat",
+-            wrap="word", font=(self.mono_family, 9), padx=12, pady=8,
++            wrap="word", font=(self.mono_family, 10), padx=12, pady=8,
+         )
+         help_text.insert("1.0", live_capture.INSTALL_HELP)
+         help_text.config(state="disabled")
+@@ -1801,7 +1803,7 @@ class App(tk.Tk):
+         for i, card in enumerate(
+             (self.live_packets, self.live_flows, self.live_attacks, self.live_normal)
+         ):
+-            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
++            card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 14, 0))
+             cards.columnconfigure(i, weight=1)
+             card.note.config(text="this session")
+ 
+@@ -1811,7 +1813,7 @@ class App(tk.Tk):
+         def build_live_actions(parent: tk.Frame) -> None:
+             self.live_detail = tk.Label(
+                 parent, text="Select a flow to trace or block its address.",
+-                bg=PANEL, fg=MUTED, font=("Segoe UI", 8), anchor="w", justify="left", wraplength=260,
++                bg=PANEL, fg=MUTED, font=("Segoe UI", 9), anchor="w", justify="left", wraplength=282,
+             )
+             self.live_detail.pack(anchor="w", pady=(0, 6))
+ 
+@@ -1855,7 +1857,7 @@ class App(tk.Tk):
+             action_builder=build_live_actions,
+             compact=True,
+         )
+-        self.live_inspector["outer"].pack(side="right", fill="y", padx=(12, 0))
++        self.live_inspector["outer"].pack(side="right", fill="y", padx=(16, 0))
+ 
+         left = tk.Frame(split, bg=BG)
+         left.pack(side="left", fill="both", expand=True)
+@@ -1863,7 +1865,7 @@ class App(tk.Tk):
+         def build_live_note_header(head: tk.Frame) -> None:
+             self.live_note = tk.Label(
+                 head, text="", bg=PANEL_HEAD, fg=MUTED,
+-                font=(self.mono_family, 8), padx=11,
++                font=(self.mono_family, 9), padx=12,
+             )
+             self.live_note.pack(side="right", fill="y")
+ 
+@@ -2307,7 +2309,7 @@ class App(tk.Tk):
+         head = tk.Frame(win, bg=TOPBAR)
+         head.pack(fill="x")
+         tk.Label(head, text="KEYBOARD SHORTCUTS", bg=TOPBAR, fg=INK,
+-                 font=(self.head_family, 11, "bold"), padx=16, pady=10).pack(side="left")
++                 font=(self.head_family, 13, "bold"), padx=18, pady=13).pack(side="left")
+         body = tk.Frame(win, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+         body.pack(fill="both", expand=True)
+         shortcuts = [
+@@ -2325,14 +2327,14 @@ class App(tk.Tk):
+         ]
+         for key, text in shortcuts:
+             row = tk.Frame(body, bg=PANEL)
+-            row.pack(fill="x", padx=14, pady=3)
++            row.pack(fill="x", padx=16, pady=4)
+             tk.Label(row, text=key, bg=PANEL_HEAD, fg=ACCENT, width=20,
+-                     font=(self.mono_family, 8, "bold"), padx=6, pady=3,
++                     font=(self.mono_family, 9, "bold"), padx=8, pady=4,
+                      anchor="w").pack(side="left")
+-            tk.Label(row, text=text, bg=PANEL, fg=FG, font=("Segoe UI", 9),
++            tk.Label(row, text=text, bg=PANEL, fg=FG, font=("Segoe UI", 10),
+                      anchor="w").pack(side="left", padx=(10, 0))
+         foot = tk.Frame(body, bg=PANEL)
+-        foot.pack(fill="x", padx=14, pady=(10, 12))
++        foot.pack(fill="x", padx=16, pady=(12, 14))
+         ttk.Button(foot, text="Close  (Esc)", style="Accent.TButton",
+                    command=win.destroy).pack(side="right")
+         win.bind("<Escape>", lambda _e: win.destroy())

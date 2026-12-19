@@ -85,6 +85,66 @@ PAYLOAD_LIMIT = 8192  # payload bytes kept per flow for the malware marker scan
 MULTI_MODEL_FILE = "ids_multi_tuned.joblib"
 MALWARE_MODEL_FILE = "malware_clf.joblib"
 
+# Live traffic is not NSL-KDD traffic. A laptop repeatedly retrying an HTTPS
+# connection that never completes produces many S0 flows to one host, which
+# the binary model scores as a marginal DoS (about 0.51-0.64 in the field).
+# Saving every flow over the model's built-in 0.50 cut turned one retrying
+# program into 199 medium-severity "attacks". Live alerts therefore need a
+# stronger score: 0.70 is also where severity becomes "high". Flows between
+# 0.50 and 0.70 stay visible in the stream as "suspicious" but are neither
+# counted nor saved as attacks.
+LIVE_ALERT_THRESHOLD = 0.70
+# Identical alert flows (same endpoints, service and flag) inside this many
+# seconds are one incident, not a new alert row every second.
+ALERT_SUPPRESS_WINDOW = 60.0
+# A marginal score is still an alert when the pattern around it is hostile:
+# many different ports on one host (a scan), or many sources hitting one
+# service (a flood). A retrying program hits one port on one host, so it
+# stays "suspicious" instead of becoming an attack.
+SCAN_WINDOW = 10.0
+SCAN_MIN_PORTS = 10
+FLOOD_MIN_SOURCES = 10
+
+
+def classify_live(prediction: str, score: float,
+                  threshold: float = LIVE_ALERT_THRESHOLD) -> str:
+    """Map a raw model verdict to the live label.
+
+    "attack"     -> strong enough to count and save as an alert
+    "suspicious" -> model leaned attack, but below the live threshold
+    "normal"     -> model said normal
+    """
+    if prediction != "attack":
+        return "normal"
+    return "attack" if score >= threshold else "suspicious"
+
+
+class AlertSuppressor:
+    """Collapse repeated identical alerts inside a short window.
+
+    A SYN flood or a retrying program can produce the same alert flow every
+    second. The first one is saved; repeats inside the window are counted
+    as suppressed instead of filling live_alerts.db with copies.
+    """
+
+    def __init__(self, window: float = ALERT_SUPPRESS_WINDOW) -> None:
+        self.window = window
+        self._last: dict[tuple, float] = {}
+
+    def should_alert(self, key: tuple, now: float | None = None) -> bool:
+        now = time.time() if now is None else now
+        # Drop expired keys so the dict cannot grow without bound.
+        expired = [k for k, t in self._last.items() if now - t >= self.window]
+        for k in expired:
+            del self._last[k]
+        if key in self._last:
+            return False
+        self._last[key] = now
+        return True
+
+    def reset(self) -> None:
+        self._last.clear()
+
 INSTALL_HELP = (
     "Live capture needs two things:\n\n"
     "1. The Scapy package for Python:\n"
@@ -309,8 +369,10 @@ class LiveCapturer:
         self.severity_fn = severity_fn
         self.stats = {
             "packets": 0, "flows": 0, "attacks": 0, "normal": 0,
+            "suspicious": 0, "suppressed": 0,
             "started": None, "error": "", "running": False,
         }
+        self._suppressor = AlertSuppressor()
         self._flows: dict[tuple, _Flow] = {}
         self._history: deque = deque(maxlen=HOST_WINDOW * 4)
         self._recent: deque = deque(maxlen=200)
@@ -337,9 +399,11 @@ class LiveCapturer:
         stop = threading.Event()
         self._stop = stop
         self.stats.update(
-            packets=0, flows=0, attacks=0, normal=0, error="", running=True,
+            packets=0, flows=0, attacks=0, normal=0, suspicious=0,
+            suppressed=0, error="", running=True,
             started=time.time(),
         )
+        self._suppressor.reset()
         self._flows.clear()
         self._history.clear()
         self._recent.clear()
@@ -484,6 +548,9 @@ class LiveCapturer:
         attack_type, type_conf = self._classify_type(frame)
         malware, malware_prob = self._classify_malware(bytes(flow.payload))
 
+        label = classify_live(pred, score)
+        if label == "suspicious" and self._hostile_pattern(flow):
+            label = "attack"
         severity = self.severity_fn(score)
         with self._lock:
             self._recent.append({
@@ -495,7 +562,7 @@ class LiveCapturer:
                 "protocol": flow.proto,
                 "service": row["service"],
                 "flag": row["flag"],
-                "prediction": pred,
+                "prediction": label,
                 "attack_type": attack_type,
                 "type_conf": round(type_conf, 4),
                 "malware": malware,
@@ -503,11 +570,34 @@ class LiveCapturer:
                 "score": round(score, 4),
                 "severity": severity,
             })
-        if pred == "attack":
-            self.stats["attacks"] += 1
-            self._save(row, pred, score, flow, attack_type, type_conf, malware, malware_prob)
+        if label == "attack":
+            key = (flow.src, flow.dst, flow.dport, row["service"], row["flag"])
+            if self._suppressor.should_alert(key):
+                self.stats["attacks"] += 1
+                self._save(row, label, score, flow, attack_type, type_conf,
+                           malware, malware_prob)
+            else:
+                self.stats["suppressed"] += 1
+        elif label == "suspicious":
+            self.stats["suspicious"] += 1
         else:
             self.stats["normal"] += 1
+
+    def _hostile_pattern(self, flow: _Flow) -> bool:
+        """True for scan/flood shapes around a marginal flow.
+
+        Uses the flow history _features() just appended to: distinct
+        destination ports on this host, or distinct sources hitting this
+        host and port, inside SCAN_WINDOW seconds.
+        """
+        with self._lock:
+            recent = [h for h in self._history
+                      if flow.last - h["ts"] <= SCAN_WINDOW]
+        same_host = [h for h in recent if h["dst"] == flow.dst]
+        if len({h["dport"] for h in same_host}) >= SCAN_MIN_PORTS:
+            return True
+        same_service = [h for h in same_host if h["dport"] == flow.dport]
+        return len({h["src"] for h in same_service}) >= FLOOD_MIN_SOURCES
 
     def _classify_type(self, frame) -> tuple[str, float]:
         """Five-class label (DoS, Probe, R2L, U2R, normal) for one flow."""
