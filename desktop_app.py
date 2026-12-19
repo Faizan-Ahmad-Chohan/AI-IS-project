@@ -17,6 +17,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import queue
+import re
 import sqlite3
 import subprocess
 import sys
@@ -315,6 +316,64 @@ def _valid_ip(value: str) -> str:
         return ""
 
 
+def _parse_blocked_ips(output: str) -> list[str]:
+    """Extract canonical IPs from active IDS block rules in netsh output."""
+    rule_re = re.compile(rf"^{re.escape(BLOCK_PREFIX)}\s*(.+?)\s*\((?:in|out)\)$")
+    blocked: list[str] = []
+    for block in re.split(r"\r?\n\s*\r?\n", output):
+        lines = [ln for ln in block.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        sep = next(
+            (idx for idx, ln in enumerate(lines)
+             if ln.strip().startswith("---") and set(ln.strip()) == {"-"}),
+            None,
+        )
+        if sep is None or sep == 0:
+            continue
+        header = lines[:sep]
+        if ":" not in header[0]:
+            continue
+        first = header[0].split(":", 1)[1].strip()
+        rule_name = "".join([first] + [ln.strip() for ln in header[1:]])
+        match = rule_re.match(rule_name)
+        if not match:
+            continue
+        clean_ip = _valid_ip(match.group(1))
+        if not clean_ip:
+            continue
+        fields: dict[str, str] = {}
+        for ln in lines[sep + 1:]:
+            if ":" in ln:
+                key, _, val = ln.partition(":")
+                fields[key.strip().lower()] = val.strip().lower()
+        if fields.get("enabled", "yes") != "yes":
+            continue
+        if fields.get("action", "block") != "block":
+            continue
+        if clean_ip not in blocked:
+            blocked.append(clean_ip)
+    return blocked
+
+
+def firewall_blocked_ips() -> tuple[bool, list[str]]:
+    """Read current Windows Firewall rules and return active IDS-blocked IPs."""
+    try:
+        run = subprocess.run(
+            ["netsh", "advfirewall", "firewall", "show", "rule", "name=all"],
+            capture_output=True, text=True, errors="replace", timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:
+        return False, []
+    if run.returncode == 0:
+        return True, _parse_blocked_ips(run.stdout)
+    combined = f"{run.stdout}\n{run.stderr}".lower()
+    if "no rules match" in combined:
+        return True, []
+    return False, []
+
+
 def firewall_block(ip: str) -> tuple[bool, str]:
     """Add a Windows Firewall block rule for one address, both directions."""
     clean_ip = _valid_ip(ip)
@@ -386,6 +445,8 @@ class App(tk.Tk):
         self._incident_rows: dict[str, dict] = {}
         self._predict_rows: dict[str, dict] = {}
         self._blocked: list[str] = []
+        self._blocked_loaded = False
+        self._blocked_seq = 0
         self._live_ifaces_filled = False
         self._iface_names: dict[str, str] = {}
         self._live_db_ready = False
@@ -756,9 +817,12 @@ class App(tk.Tk):
         elif key == "incidents":
             self.load_incidents()
         elif key == "live":
+            was_loaded = self._blocked_loaded
             self._fill_interfaces()
             self._refresh_live_help()
             self.load_live()
+            if was_loaded:
+                self._refresh_blocked_async()
         tree = {
             "overview": getattr(self, "overview_tree", None),
             "alerts": getattr(self, "alerts_tree", None),
@@ -1933,6 +1997,8 @@ class App(tk.Tk):
         if not self._live_db_ready:
             live_capture.ensure_live_db(LIVE_DB)
             self._live_db_ready = True
+        if not self._blocked_loaded:
+            self._refresh_blocked(refresh_ui=False)
         self._update_live_cards()
         if self.capturer is not None and self.capturer.stats["flows"]:
             rows = [dict(r) for r in self.capturer.recent_flows()]
@@ -1981,6 +2047,39 @@ class App(tk.Tk):
             text=f"{total:,} saved · output/live_alerts.db"
         )
 
+    def _apply_blocked(self, ips: list[str], refresh_ui: bool = True) -> None:
+        self._blocked = ips
+        self._blocked_loaded = True
+        if refresh_ui:
+            self._live_select()
+
+    def _refresh_blocked(self, refresh_ui: bool = True) -> None:
+        self._blocked_seq += 1
+        ok, ips = firewall_blocked_ips()
+        if ok:
+            self._apply_blocked(ips, refresh_ui=refresh_ui)
+        else:
+            self._blocked_loaded = True
+
+    def _refresh_blocked_async(self) -> None:
+        self._blocked_seq += 1
+        token = self._blocked_seq
+
+        def worker() -> None:
+            ok, ips = firewall_blocked_ips()
+            if ok:
+                try:
+                    self.after(0, lambda: self._finish_blocked_async(token, ips))
+                except (tk.TclError, RuntimeError):
+                    pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_blocked_async(self, token: int, ips: list[str]) -> None:
+        if token != self._blocked_seq:
+            return
+        self._apply_blocked(ips, refresh_ui=True)
+
     # ---------- actions on one live flow ----------
     def _selected_live_row(self) -> dict | None:
         tree = getattr(self, "live_tree", None)
@@ -2002,7 +2101,8 @@ class App(tk.Tk):
             sev = "normal" if pred == "normal" else str(row.get("severity") or "info")
             score = float(row.get("score") or 0.0)
             dst_ip = str(row.get("dst") or "")
-            fw = "BLOCKED by IDS" if dst_ip in self._blocked else "Not blocked"
+            norm_ip = _valid_ip(dst_ip) or dst_ip
+            fw = "BLOCKED by IDS" if norm_ip in self._blocked else "Not blocked"
             aclass = str(row.get("attack_type") or "")
             type_conf = float(row.get("type_conf") or 0.0)
             mal = str(row.get("malware") or "")
@@ -2068,8 +2168,10 @@ class App(tk.Tk):
             return
         worked, message = firewall_block(ip)
         if worked:
-            if ip not in self._blocked:
-                self._blocked.append(ip)
+            self._blocked_seq += 1
+            clean_ip = _valid_ip(ip) or ip
+            if clean_ip not in self._blocked:
+                self._blocked.append(clean_ip)
             self._live_select()
             messagebox.showinfo("Blocked", f"Traffic to {ip} is now blocked.\n\n{message}")
         else:
@@ -2082,11 +2184,14 @@ class App(tk.Tk):
             return
         worked, message = firewall_unblock(ip)
         if worked:
-            if ip in self._blocked:
-                self._blocked.remove(ip)
+            self._blocked_seq += 1
+            clean_ip = _valid_ip(ip) or ip
+            if clean_ip in self._blocked:
+                self._blocked.remove(clean_ip)
             self._live_select()
             messagebox.showinfo("Unblocked", message)
         else:
+            self._refresh_blocked(refresh_ui=True)
             messagebox.showinfo("Nothing to undo", message)
 
     def _live_report(self) -> None:
@@ -2111,6 +2216,7 @@ class App(tk.Tk):
         path = Path(chosen)
         if path.suffix.lower() != ".pdf":
             path = path.with_suffix(".pdf")
+        self._refresh_blocked(refresh_ui=True)
         try:
             report_pdf.write_live_report(
                 path,
@@ -2187,6 +2293,7 @@ class App(tk.Tk):
                 self.run_predict()
         elif key == "live":
             self._refresh_live_help()
+            self._refresh_blocked(refresh_ui=False)
             self._live_signature = None
             self.load_live()
 
