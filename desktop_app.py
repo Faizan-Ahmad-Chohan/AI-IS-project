@@ -2045,7 +2045,21 @@ class App(tk.Tk):
         stats = self.capturer.stats if self.capturer else {}
         written = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         interface = self.live_iface.get() if hasattr(self, "live_iface") else "default"
-        path = REPORT_DIR / f"live_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
+        start_dir = getattr(self, "_report_dir", None) or REPORT_DIR
+        if not Path(start_dir).is_dir():
+            start_dir = BASE
+        chosen = filedialog.asksaveasfilename(
+            title="Save live PDF report",
+            initialdir=str(start_dir),
+            initialfile=f"live_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf",
+            defaultextension=".pdf",
+            filetypes=[("PDF files", "*.pdf"), ("All files", "*.*")],
+        )
+        if not chosen:
+            return
+        path = Path(chosen)
+        if path.suffix.lower() != ".pdf":
+            path = path.with_suffix(".pdf")
         try:
             report_pdf.write_live_report(
                 path,
@@ -2063,6 +2077,7 @@ class App(tk.Tk):
         except Exception as exc:
             messagebox.showerror("Report failed", f"Cannot write the PDF:\n{exc}")
             return
+        self._report_dir = str(path.parent)
         try:
             os.startfile(str(path))
         except Exception:

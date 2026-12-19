@@ -63,6 +63,11 @@
 - Keyboard controls: Ctrl+1 to Ctrl+5 switch tabs, F1 opens the shortcut list, F5 refreshes the current tab, Ctrl+O picks a CSV on Predict, Ctrl+S saves the live PDF report, Ctrl+L starts or stops capture, Alt+Left/Right pages through Alerts, Up/Down moves in the focused table, and T/B/U trace, block or unblock the selected live flow. The sidebar footer has an `F1 Keyboard shortcuts` label.
 - Checked: `py_compile` OK, `desktop_app.py --selftest` exit 0, idle cards show `0 0 166 0`, a PDF of 166 saved rows was written through the app path.
 
+## Save PDF report: user picks the name and folder
+- `Save PDF report` and Ctrl+S now open a Save As dialog. The user types the file name and picks the folder. The default name is `live_report_<time>.pdf` in `output/reports/`.
+- The app remembers the last folder chosen for the next report. Cancel writes no file. A name without `.pdf` gets the `.pdf` ending added.
+- Source checked with a test that faked the Save As dialog: file written at the chosen path, cancel wrote nothing.
+
 ## Evaluation metrics (NSL-KDD test set)
 Binary detection:
 
