@@ -195,7 +195,9 @@ def _migrate_live_db(conn: sqlite3.Connection) -> None:
 
 
 def open_live_db(path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn = sqlite3.connect(str(path), check_same_thread=False, timeout=5.0)
+    # Wait for a lock instead of failing at once when the UI reads while we write.
+    conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute(SCHEMA)
     _migrate_live_db(conn)
     conn.commit()
@@ -214,7 +216,8 @@ def live_alerts(path: Path, limit: int = 300) -> list[sqlite3.Row]:
     """Newest live alerts first."""
     if not Path(path).exists():
         return []
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+    conn.execute("PRAGMA busy_timeout = 5000")
     conn.row_factory = sqlite3.Row
     try:
         return conn.execute(
@@ -229,7 +232,8 @@ def live_alerts(path: Path, limit: int = 300) -> list[sqlite3.Row]:
 def live_total(path: Path) -> int:
     if not Path(path).exists():
         return 0
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+    conn.execute("PRAGMA busy_timeout = 5000")
     try:
         return conn.execute("SELECT COUNT(*) FROM live_alerts").fetchone()[0]
     except sqlite3.Error:
@@ -328,7 +332,10 @@ class LiveCapturer:
     def start(self, iface: str = "", bpf: str = "ip") -> tuple[bool, str]:
         if self.stats["running"]:
             return False, "Capture is already running."
-        self._stop.clear()
+        # A new stop event for each session. An old sniffer thread that is
+        # still alive keeps its own event, so a new start cannot wake it up.
+        stop = threading.Event()
+        self._stop = stop
         self.stats.update(
             packets=0, flows=0, attacks=0, normal=0, error="", running=True,
             started=time.time(),
@@ -340,40 +347,53 @@ class LiveCapturer:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         self._threads = [
-            threading.Thread(target=self._sniff, args=(iface, bpf), daemon=True),
-            threading.Thread(target=self._reaper, daemon=True),
+            threading.Thread(target=self._sniff, args=(iface, bpf, stop),
+                             name="live-sniff", daemon=True),
+            threading.Thread(target=self._reaper, args=(stop,),
+                             name="live-reaper", daemon=True),
         ]
         for t in self._threads:
             t.start()
         return True, "Capture started."
 
     def stop(self) -> None:
-        self._stop.set()
+        stop = self._stop
+        stop.set()
         self.stats["running"] = False
+        # Wait for the reaper to score the open flows before stop returns, so
+        # the table reload right after stop shows every flow. The sniffer can
+        # stay blocked in the driver until a packet arrives, so give it only a
+        # short wait; its own stop event is already set.
+        for t in self._threads:
+            if t is threading.current_thread():
+                continue
+            t.join(timeout=3.0 if t.name == "live-reaper" else 0.2)
+        self._threads = []
 
     def recent_flows(self) -> list[dict]:
         with self._lock:
             return list(reversed(self._recent))
 
     # ---------- threads ----------
-    def _sniff(self, iface: str, bpf: str) -> None:
+    def _sniff(self, iface: str, bpf: str, stop: threading.Event) -> None:
         try:
             from scapy.all import sniff
 
             sniff(
                 iface=iface or None,
                 filter=bpf or None,
-                prn=self._handle,
+                # Packets that arrive after stop() belong to no session.
+                prn=lambda pkt: None if stop.is_set() else self._handle(pkt),
                 store=False,
-                stop_filter=lambda _p: self._stop.is_set(),
+                stop_filter=lambda _p: stop.is_set(),
             )
         except Exception as exc:  # driver missing, no admin rights, bad card
             self.stats["error"] = str(exc) or exc.__class__.__name__
             self.stats["running"] = False
 
-    def _reaper(self) -> None:
-        while not self._stop.is_set():
-            time.sleep(TICK)
+    def _reaper(self, stop: threading.Event) -> None:
+        # stop.wait wakes at once on stop(), so stop() can join this thread fast.
+        while not stop.wait(TICK):
             with self._lock:
                 now = time.time()
                 done = [k for k, f in self._flows.items() if now - f.last > IDLE_TIMEOUT]

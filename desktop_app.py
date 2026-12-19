@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import queue
 import sqlite3
 import subprocess
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -110,7 +112,8 @@ BLOCK_PREFIX = "IDS block "
 
 
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=5.0)
+    conn.execute("PRAGMA busy_timeout = 5000")
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -387,6 +390,7 @@ class App(tk.Tk):
         self._iface_names: dict[str, str] = {}
         self._live_db_ready = False
         self._predict_path: str | None = None
+        self._score_seq = 0
         self._img_refs: list[ImageTk.PhotoImage] = []
         self._nav_icons: dict[str, tuple[ImageTk.PhotoImage, ImageTk.PhotoImage]] = {}
         self.current = "overview"
@@ -1528,43 +1532,90 @@ class App(tk.Tk):
             messagebox.showerror("No model", "output/ids_binary.joblib was not found.")
             return
 
+        # Score in a background thread so a big CSV does not freeze the window.
+        # _score_seq drops the result of an older run when a new one starts.
+        self._score_seq += 1
+        token = self._score_seq
         self.predict_status.config(text="Scoring…", fg=ACCENT)
-        self.update_idletasks()
+        box: queue.Queue = queue.Queue(maxsize=1)
+        threading.Thread(
+            target=self._score_worker, args=(path, box), daemon=True
+        ).start()
+        self.after(50, self._poll_score, token, box)
 
+    def _score_worker(self, path: str, box: "queue.Queue") -> None:
+        """Read one CSV and score it with the binary model (worker thread)."""
         try:
             import pandas as pd
 
             df = pd.read_csv(path)
         except Exception as exc:
-            self.predict_status.config(text="Cannot read the file.", fg=CRIMSON)
-            messagebox.showerror("Cannot read the CSV", str(exc))
+            box.put(("read_error", str(exc)))
             return
 
         missing = [c for c in FEATURES if c not in df.columns]
         if missing:
-            self.predict_status.config(text="Columns missing.", fg=CRIMSON)
-            messagebox.showerror(
-                "Columns missing",
-                "The CSV needs these columns:\n" + ", ".join(missing[:10]),
-            )
+            box.put(("missing", missing))
             return
         if df.empty:
-            messagebox.showerror("Empty file", "The CSV has no rows.")
+            box.put(("empty", None))
             return
 
         try:
             model = self._get_model()
+            classes = list(model.classes_)
+            # The score column must come from the real "attack" class. Without
+            # this check, proba[:, -1] would silently use another class.
+            if "attack" not in classes:
+                box.put(("no_attack", classes))
+                return
+            idx = classes.index("attack")
             X = df[FEATURES]
             pred = model.predict(X)
             proba = model.predict_proba(X)
-            classes = list(model.classes_)
-            idx = classes.index("attack") if "attack" in classes else -1
             scores = [float(s) for s in proba[:, idx]]
         except Exception as exc:
-            self.predict_status.config(text="Scoring failed.", fg=CRIMSON)
-            messagebox.showerror("Scoring failed", str(exc))
+            box.put(("score_error", str(exc)))
+            return
+        box.put(("ok", {"df": df, "pred": pred, "scores": scores, "path": path}))
+
+    def _poll_score(self, token: int, box: "queue.Queue") -> None:
+        if token != self._score_seq:
+            return
+        try:
+            kind, payload = box.get_nowait()
+        except queue.Empty:
+            self.after(50, self._poll_score, token, box)
             return
 
+        if kind == "read_error":
+            self.predict_status.config(text="Cannot read the file.", fg=CRIMSON)
+            messagebox.showerror("Cannot read the CSV", payload)
+        elif kind == "missing":
+            self.predict_status.config(text="Columns missing.", fg=CRIMSON)
+            messagebox.showerror(
+                "Columns missing",
+                "The CSV needs these columns:\n" + ", ".join(payload[:10]),
+            )
+        elif kind == "empty":
+            self.predict_status.config(text="Empty file.", fg=CRIMSON)
+            messagebox.showerror("Empty file", "The CSV has no rows.")
+        elif kind == "no_attack":
+            self.predict_status.config(text="The model has no attack class.", fg=CRIMSON)
+            messagebox.showerror(
+                "Bad model",
+                "output/ids_binary.joblib has no 'attack' class: " + ", ".join(str(c) for c in payload),
+            )
+        elif kind == "score_error":
+            self.predict_status.config(text="Scoring failed.", fg=CRIMSON)
+            messagebox.showerror("Scoring failed", payload)
+        else:
+            self._show_predict_result(payload)
+
+    def _show_predict_result(self, data: dict) -> None:
+        import pandas as pd
+
+        df, pred, scores, path = data["df"], data["pred"], data["scores"], data["path"]
         severities = [severity_for(s) for s in scores]
         self.predict_tree.delete(*self.predict_tree.get_children())
         self._predict_rows = {}

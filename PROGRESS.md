@@ -75,6 +75,14 @@
 - Checked in the source: 4 flows to the same host and service from 2 source hosts gave rates `0.0, 0.5, 0.3333, 0.5`, and one source host gave `0.0`. `py_compile` OK, `desktop_app.py --selftest` exit 0.
 - Rebuilt `IDSApp.exe` (Dec 19 14:47, 110,866,964 bytes). `--selftest` exit 0. Read back the bundled `live_capture` code from the exe: it now uses `h['src'] != flow.src`.
 
+## Code review fixes (desktop_app.py, live_capture.py)
+- `desktop_app.py`: Predict tab now shows an error if the model has no `"attack"` class. Before, a missing class silently used the last column of the score list.
+- `desktop_app.py`: CSV scoring now runs in a background thread and the table fills in on the UI thread. A second score run drops the result of the first one, so a big CSV no longer freezes the window.
+- `live_capture.py`: `stop()` now waits for the reaper thread to score the open flows before it returns, so the table reload after Stop shows every flow. Each capture session has its own stop event and the sniffer drops packets that arrive after stop.
+- SQLite connections in `live_capture.py` and the read-only `alerts.db` connection in `desktop_app.py` now set `busy_timeout = 5000` (5 s), so a read and a write rarely fail with "database is locked".
+- Checked in the source: `py_compile` OK, `desktop_app.py --selftest` exit 0. A test showed the stop waited 0.2 s for the reaper and left 0 flows, a model without `"attack"` returned the guard error, a 20-row CSV was scored in the background and filled 20 table rows.
+- Rebuilt `IDSApp.exe` (Dec 19 15:14, 110,865,623 bytes). `--selftest` exit 0. Read back the bundled `desktop_app` and `live_capture` code from the exe: they hold the guard, the background scoring and the `busy_timeout` lines.
+
 ## Evaluation metrics (NSL-KDD test set)
 Binary detection:
 
